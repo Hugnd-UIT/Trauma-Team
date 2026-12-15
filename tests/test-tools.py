@@ -150,6 +150,13 @@ class TestTools(unittest.TestCase):
 
         disk.close()
 
+    def test_parse_chain_flat_vs_range(self):
+        self.assertEqual(file_valid.parse_chain({"chain": [263, 266]}, fallback_chain=[263]), [263, 266])
+        self.assertEqual(file_valid.parse_chain({"chain": [[263, 266]]}, fallback_chain=[263]), [263, 264, 265, 266])
+        self.assertEqual(file_valid.parse_chain({"range": [263, 266]}, fallback_chain=[263]), [263, 264, 265, 266])
+        self.assertEqual(file_valid.parse_chain({"chain": [[105, 107], [203, 204]]}, fallback_chain=[105]), [105, 106, 107, 203, 204])
+        self.assertEqual(file_valid.parse_chain({"chain": "263..266"}, fallback_chain=[263]), [263, 264, 265, 266])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

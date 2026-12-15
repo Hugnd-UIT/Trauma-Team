@@ -347,14 +347,12 @@ def parse_chain(args, fallback_chain=None):
     flat = []
     if isinstance(raw, list):
         if len(raw) == 2 and all(isinstance(x, (int, str)) for x in raw):
-            try:
-                s, e = int(raw[0]), int(raw[1])
-                if "range" in args and not any(k in args for k in ("chain", "clusters")):
+            if "range" in args and not args.get("chain") and not args.get("ranges"):
+                try:
+                    s, e = int(raw[0]), int(raw[1])
                     return list(range(s, e + 1)) if s <= e else list(range(s, e - 1, -1))
-                if fallback_chain and s == fallback_chain[0] and e >= fallback_chain[-1]:
-                    return list(range(s, e + 1)) if s <= e else list(range(s, e - 1, -1))
-            except Exception:
-                pass
+                except Exception:
+                    pass
 
         for item in raw:
             if isinstance(item, int):
