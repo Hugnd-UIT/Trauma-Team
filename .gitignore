@@ -15,12 +15,14 @@ venv/
 
 # Large Disk Images & Forensic Dumps (>50MB, do NOT push to git)
 *.img
+*.dd
 *.vhd
 *.vhdx
 *.vmdk
 *.iso
 *.bin
 *.raw
+dftt/
 
 # Runtime Outputs & Recovered Files
 outputs/

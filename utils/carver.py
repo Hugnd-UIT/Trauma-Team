@@ -18,11 +18,49 @@ def png(raw, start=0):
 
 
 def jpg(raw, start=0):
-    # Locate JPEG EOI
+    # Walk JPEG segments
     bound = min(len(raw), start + 50 * 1024 * 1024)
-    idx = raw.find(b"\xFF\xD9", start + 4)
-    if idx != -1 and idx <= bound:
-        return (idx + 2) - start
+    if bound - start < 4 or raw[start:start + 2] != b"\xFF\xD8":
+        return None
+    pos = start + 2
+    seen_sos = False
+
+    while pos + 1 < bound:
+        if raw[pos] != 0xFF:
+            return None
+        while pos < bound and raw[pos] == 0xFF:
+            pos += 1
+        if pos >= bound:
+            return None
+        marker = raw[pos]
+        pos += 1
+
+        if marker == 0xD9:
+            return (pos - start) if seen_sos else None
+        if marker in (0x00, 0x01) or 0xD0 <= marker <= 0xD7:
+            continue
+        if pos + 2 > bound:
+            return None
+        seg = struct.unpack_from(">H", raw, pos)[0]
+        if seg < 2 or pos + seg > bound:
+            return None
+        pos += seg
+
+        # Scan entropy stream
+        if marker == 0xDA:
+            seen_sos = True
+            while pos + 1 < bound:
+                nxt = raw.find(b"\xFF", pos, bound)
+                if nxt == -1 or nxt + 1 >= bound:
+                    return None
+                code = raw[nxt + 1]
+                if code == 0x00 or 0xD0 <= code <= 0xD7:
+                    pos = nxt + 2
+                elif code == 0xFF:
+                    pos = nxt + 1
+                else:
+                    pos = nxt
+                    break
     return None
 
 
@@ -123,15 +161,23 @@ def pdf(raw, start=0):
     while end < bound and raw[end:end + 1] in (b"\r", b"\n"):
         end += 1
 
-    # Extend incremental updates
-    stops = (
-        b"%PDF-", b"\x89PNG\r\n\x1a\n", b"\xFF\xD8\xFF",
-        b"PK\x03\x04", b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", b"\x00" * 16
-    )
+    # Extend linearized or incremental updates
     while end < bound:
-        nxt = raw.find(b"%%EOF", end, bound)
-        if nxt == -1 or any(sig in raw[end:nxt] for sig in stops):
+        peek = end
+        while peek < bound and raw[peek:peek + 1] in (b" ", b"\t", b"\r", b"\n"):
+            peek += 1
+        tail = raw[peek:peek + 32]
+        if not tail or tail.startswith(b"%PDF-"):
             break
+        cont = (
+            tail.startswith((b"xref", b"trailer", b"startxref", b"%"))
+            or (tail[0:1].isdigit() and b" obj" in tail)
+        )
+        if not cont:
+            break
+        nxt = raw.find(b"%%EOF", peek, bound)
+        if nxt == -1:
+            return None
         end = nxt + 5
         while end < bound and raw[end:end + 1] in (b"\r", b"\n"):
             end += 1

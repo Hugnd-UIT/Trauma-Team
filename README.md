@@ -39,15 +39,15 @@
 
 ```mermaid
 flowchart LR
-    A["Disk image"] --> B["Partition parser"]
-    B --> C["FS detector & router"]
-    C -->|"NTFS"| D["Direct run"]
-    C -->|"FAT"| E["ReAct agent run"]
-    C -->|"No metadata"| F["Raw carver"]   
-    D --> G["Object validator"]
+    A[Disk image] --> B[Partition parser]
+    B --> C[FS detector and router]
+    C -->|NTFS| D[Direct run]
+    C -->|FAT| E[ReAct agent run]
+    C -->|No metadata| F[Raw carver]
+    D --> G[Object validator]
     E --> G
     F --> G
-    G --> H["Export outputs"]
+    G --> H[Export outputs]
 ```
 
 * **Partition parser**: Scans MBR and GPT partition tables, falling back to raw volume inspection when no partition table is present.

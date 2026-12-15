@@ -26,13 +26,13 @@ def scan(disk, info):
     entries = info.get("entries", 512)
 
     rdet = disk.read(rdet_lba * bps, entries * 32)
-    queue = [(rdet, "/")]
+    queue = [(rdet, "/", False)]
     seen = set()
     limit = (disk.size() // bps - data_lba) // spc + 2
 
     # Walk directory entries
     while queue:
-        raw, parent = queue.pop(0)
+        raw, parent, parent_del = queue.pop(0)
         parts = []
 
         for i in range(0, len(raw), 32):
@@ -48,7 +48,7 @@ def scan(disk, info):
                 parts = []
                 continue
 
-            deleted = entry[0] == 0xE5
+            deleted = entry[0] == 0xE5 or parent_del
             is_dir = bool(attr & 0x10)
 
             # Decode entry name
@@ -56,10 +56,11 @@ def scan(disk, info):
                 name = "".join(reversed(parts)).strip()
                 parts = []
             else:
-                base = entry[:8].decode("ascii", errors="ignore").strip()
+                raw_base = entry[1:8] if entry[0] == 0xE5 else entry[:8]
+                base = raw_base.decode("ascii", errors="ignore").strip()
                 ext = entry[8:11].decode("ascii", errors="ignore").strip()
-                if deleted and base:
-                    base = "_" + base[1:]
+                if entry[0] == 0xE5:
+                    base = "_" + base
                 name = f"{base}.{ext}" if ext else base
 
             if name in (".", "..") or not name:
@@ -85,6 +86,6 @@ def scan(disk, info):
                 seen.add(start)
                 sub = disk.cluster(start, data_lba, spc, bps)
                 if sub:
-                    queue.append((sub, path))
+                    queue.append((sub, path, deleted))
 
     return files

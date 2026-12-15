@@ -17,11 +17,11 @@ def scan(disk, info):
     fat_off = res * bps
 
     limit = (disk.size() - data_lba * bps) // (spc * bps) + 2
-    queue = [(root, "/")]
+    queue = [(root, "/", False)]
     seen = set()
 
     while queue:
-        start_dir, parent = queue.pop(0)
+        start_dir, parent, parent_del = queue.pop(0)
         if start_dir in seen or start_dir < 2 or start_dir >= limit:
             continue
         seen.add(start_dir)
@@ -60,7 +60,7 @@ def scan(disk, info):
                 parts = []
                 continue
 
-            deleted = entry[0] == 0xE5
+            deleted = entry[0] == 0xE5 or parent_del
             is_dir = bool(attr & 0x10)
 
             # Decode entry name
@@ -68,10 +68,11 @@ def scan(disk, info):
                 name = "".join(reversed(parts)).strip()
                 parts = []
             else:
-                base = entry[:8].decode("ascii", errors="ignore").strip()
+                raw_base = entry[1:8] if entry[0] == 0xE5 else entry[:8]
+                base = raw_base.decode("ascii", errors="ignore").strip()
                 ext = entry[8:11].decode("ascii", errors="ignore").strip()
-                if deleted and base:
-                    base = "_" + base[1:]
+                if entry[0] == 0xE5:
+                    base = "_" + base
                 name = f"{base}.{ext}" if ext else base
 
             if name in (".", "..") or not name:
@@ -97,6 +98,6 @@ def scan(disk, info):
             })
 
             if is_dir and start >= 2:
-                queue.append((start, path))
+                queue.append((start, path, deleted))
 
     return files

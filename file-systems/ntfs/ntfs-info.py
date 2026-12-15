@@ -30,6 +30,17 @@ def record(rec, idx=0):
     if len(rec) < 1024 or rec[:4] != b"FILE":
         return None
 
+    # Apply USA fixups
+    usa_off, usa_cnt = struct.unpack_from("<HH", rec, 0x04)
+    if usa_off >= 0x2A and usa_cnt >= 2 and usa_off + usa_cnt * 2 <= len(rec):
+        usn = rec[usa_off:usa_off + 2]
+        buf = bytearray(rec)
+        for i in range(1, usa_cnt):
+            soff = i * 512 - 2
+            if soff + 2 <= len(buf) and buf[soff:soff + 2] == usn:
+                buf[soff:soff + 2] = rec[usa_off + i * 2:usa_off + (i + 1) * 2]
+        rec = bytes(buf)
+
     flags = struct.unpack_from("<H", rec, 0x16)[0]
     deleted = not bool(flags & 0x01)
     is_dir = bool(flags & 0x02)
@@ -59,8 +70,8 @@ def record(rec, idx=0):
                     name = fn
                     parent_id = pid
 
-        # Parse data attribute
-        elif atype == 0x80:
+        # Parse primary data attribute
+        elif atype == 0x80 and rec[pos + 9] == 0:
             non_res = rec[pos + 8]
             if non_res == 0:
                 dlen = struct.unpack_from("<I", rec, pos + 0x10)[0]
@@ -132,6 +143,8 @@ def scan(disk, info, limit=None):
     files = []
     mft_lba = info.get("mft_lba", 0)
     bps = info.get("bps", 512)
+    spc = info.get("spc", 8)
+    csize = spc * bps
     mft_off = mft_lba * bps
 
     if limit is None:
@@ -140,7 +153,30 @@ def scan(disk, info, limit=None):
     nodes = {}
     empty = 0
 
-    if mft_off < disk.size() and limit > 0:
+    # Follow fragmented MFT runs
+    mft_runs = []
+    if mft_off + 1024 <= disk.size():
+        rec0 = record(disk.read(mft_off, 1024), 0)
+        if rec0 and rec0["runs"]:
+            mft_runs = rec0["runs"]
+
+    if mft_runs:
+        idx = 0
+        for rlen, lcn in mft_runs:
+            run_bytes = rlen * csize
+            run_off = lcn * csize
+            for off in range(0, run_bytes, 1024):
+                if idx >= limit or run_off + off + 1024 > disk.size():
+                    break
+                rec = disk.read(run_off + off, 1024)
+                item = record(rec, idx)
+                if item:
+                    nodes[idx] = item
+                    files.append(item)
+                idx += 1
+            if idx >= limit:
+                break
+    elif mft_off < disk.size() and limit > 0:
         for idx in range(limit):
             off = mft_off + idx * 1024
             if off >= disk.size():
