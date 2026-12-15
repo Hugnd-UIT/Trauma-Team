@@ -1,82 +1,67 @@
-def format_size(size):
+def fmt(size):
     if size < 1024:
         return f"{size} B"
-    elif size < 1024 * 1024:
+    if size < 1024 * 1024:
         return f"{size / 1024:.1f} KB"
     return f"{size / (1024 * 1024):.1f} MB"
 
 
-def build_dict(items):
-    tree = {"name": "/", "is_dir": True, "children": {}, "item": None}
-
+def tree(items):
+    # Build directory tree
+    root = {"name": "/", "is_dir": True, "children": {}, "item": None}
     for item in items:
         path = item.get("path", "").strip("/")
         if not path:
             continue
         parts = path.split("/")
-        curr = tree
-
+        cur = root
         for i, p in enumerate(parts):
-            is_last = i == len(parts) - 1
-            if is_last:
-                curr["children"][p] = {
+            if i == len(parts) - 1:
+                cur["children"][p] = {
                     "name": p,
                     "is_dir": item.get("is_dir", False),
                     "children": {},
                     "item": item
                 }
             else:
-                if p not in curr["children"]:
-                    curr["children"][p] = {
-                        "name": p,
-                        "is_dir": True,
-                        "children": {},
-                        "item": None
-                    }
-                curr = curr["children"][p]
-
-    return tree
+                if p not in cur["children"]:
+                    cur["children"][p] = {"name": p, "is_dir": True, "children": {}, "item": None}
+                cur = cur["children"][p]
+    return root
 
 
-def render(node, prefix="", is_last=True):
+def render(node, prefix="", last=True):
+    # Format tree lines
     lines = []
-    connector = "└── " if is_last else "├── "
+    branch = "└── " if last else "├── "
     name = node["name"]
     item = node.get("item")
 
     if name != "/":
-        if item:
-            status = "[DELETED]" if item.get("deleted") else "[ACTIVE]"
-            size_str = format_size(item.get("size", 0))
-            is_d = item.get("is_dir", False)
-            if is_d:
-                line = f"{prefix}{connector}📁 {name}/"
-            else:
-                line = f"{prefix}{connector}{name} {status} {size_str}"
+        if item and not item.get("is_dir", False):
+            tag = "[DELETED]" if item.get("deleted") else "[ACTIVE]"
+            line = f"{prefix}{branch}{name} {tag} {fmt(item.get('size', 0))}"
         else:
-            line = f"{prefix}{connector}📁 {name}/"
+            line = f"{prefix}{branch}📁 {name}/"
         lines.append(line)
-        child_prefix = prefix + ("    " if is_last else "│   ")
+        pad = prefix + ("    " if last else "│   ")
     else:
         lines.append("📁 /")
-        child_prefix = ""
+        pad = ""
 
-    children = list(node["children"].values())
-    for i, child in enumerate(children):
-        last_child = i == len(children) - 1
-        if name != "/":
-            if i == 0:
-                lines.append(f"{child_prefix}│")
-        lines.extend(render(child, child_prefix, last_child))
-        if name == "/" and not last_child:
+    kids = list(node["children"].values())
+    for i, kid in enumerate(kids):
+        is_last = i == len(kids) - 1
+        if name != "/" and i == 0:
+            lines.append(f"{pad}│")
+        lines.extend(render(kid, pad, is_last))
+        if name == "/" and not is_last:
             lines.append("│")
 
     return lines
 
 
-def print_tree(items):
-    tree = build_dict(items)
-    lines = render(tree)
-    output = "\n".join(lines)
-    print(output)
-    return output
+def show(items):
+    out = "\n".join(render(tree(items)))
+    print(out)
+    return out

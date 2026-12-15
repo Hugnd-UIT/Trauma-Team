@@ -80,7 +80,7 @@ class TestFileSystems(unittest.TestCase):
             {"path": "/src/main.c", "is_dir": False, "size": 1024, "deleted": False},
             {"path": "/src/_trash.c", "is_dir": False, "size": 512, "deleted": True}
         ]
-        tree = build.build_dict(sample_items)
+        tree = build.tree(sample_items)
         self.assertIn("src", tree["children"])
         self.assertIn("main.c", tree["children"]["src"]["children"])
         self.assertIn("_trash.c", tree["children"]["src"]["children"])
@@ -95,7 +95,7 @@ class TestFileSystems(unittest.TestCase):
         lfn_entry[14:26] = "ent\x00\xff\xff".encode("utf-16le")
         lfn_entry[28:32] = "\xff\xff".encode("utf-16le")
 
-        decoded = fat32_info.decode_lfn(bytes(lfn_entry))
+        decoded = fat32_info.lfn(bytes(lfn_entry))
         self.assertEqual(decoded, "Document")
 
     def test_fat16_scanner(self):
@@ -106,12 +106,12 @@ class TestFileSystems(unittest.TestCase):
         lfn_entry[14:26] = ".txt\x00\xff".encode("utf-16le")
         lfn_entry[28:32] = "\xff\xff".encode("utf-16le")
 
-        decoded = fat_info.decode_lfn(bytes(lfn_entry))
+        decoded = fat_info.lfn(bytes(lfn_entry))
         self.assertEqual(decoded, "Notes.txt")
 
     def test_ntfs_scanner_data_runs(self):
         raw_runs = bytes([0x21, 0x04, 0x10, 0x00, 0x00])
-        decoded_runs = ntfs_info.decode_runs(raw_runs, 0, len(raw_runs))
+        decoded_runs = ntfs_info.runs(raw_runs, 0, len(raw_runs))
         self.assertEqual(len(decoded_runs), 1)
         self.assertEqual(decoded_runs[0], (4, 16))
 
@@ -174,7 +174,7 @@ class TestFileSystems(unittest.TestCase):
         mbr_disk_bytes[2048 * 512:2048 * 512 + 512] = vbr_p1
 
         dummy_mbr = DummyDisk(bytes(mbr_disk_bytes), total_size=len(mbr_disk_bytes))
-        dummy_mbr.set_partition = lambda base_lba=0: None
+        dummy_mbr.partition = lambda base_lba=0: None
         dummy_mbr.sector = lambda lba, size=512: bytes(mbr_disk_bytes[lba * size:(lba + 1) * size])
 
         mbr_parts = parse_mod.scan(dummy_mbr)
@@ -198,7 +198,7 @@ class TestFileSystems(unittest.TestCase):
         gpt_disk_bytes[2 * 512:2 * 512 + 128] = gpt_entry
 
         dummy_gpt = DummyDisk(bytes(gpt_disk_bytes), total_size=len(gpt_disk_bytes))
-        dummy_gpt.set_partition = lambda base_lba=0: None
+        dummy_gpt.partition = lambda base_lba=0: None
         dummy_gpt.sector = lambda lba, size=512: bytes(gpt_disk_bytes[lba * size:(lba + 1) * size])
 
         gpt_parts = parse_mod.scan(dummy_gpt)

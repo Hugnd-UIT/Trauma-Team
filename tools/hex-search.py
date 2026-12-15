@@ -1,164 +1,151 @@
 import math
 
+BINARY = {"png", "jpg", "jpeg", "zip", "docx", "xlsx", "pptx", "pdf", "ole", "doc", "xls", "ppt", "bin"}
+
 
 def entropy(raw):
-    # Calculate Shannon information entropy across raw byte distribution
+    # Compute Shannon entropy
     if not raw:
         return 0.0
     counts = [0] * 256
-    for byte_value in raw:
-        counts[byte_value] += 1
-    total_bytes = len(raw)
-    entropy_value = 0.0
-    for frequency in counts:
-        if frequency > 0:
-            probability = frequency / total_bytes
-            entropy_value -= probability * math.log2(probability)
-    return entropy_value
+    for b in raw:
+        counts[b] += 1
+    total = len(raw)
+    ent = 0.0
+    for freq in counts:
+        if freq > 0:
+            prob = freq / total
+            ent -= prob * math.log2(prob)
+    return ent
 
 
-def search_pattern(disk, pattern, max_results=5, chunk_size=1048576):
-    # Search for specific byte sequence across physical disk image
-    pattern_bytes = pattern.encode("utf-8") if isinstance(pattern, str) else pattern
+def find(disk, pattern, limit=5, chunk=1048576):
+    # Scan byte pattern
+    pat = pattern.encode("utf-8") if isinstance(pattern, str) else pattern
     hits = []
-    total_size = disk.size()
-    position = 0
+    total = disk.size()
+    pos = 0
 
-    while position < total_size and len(hits) < max_results:
-        chunk = disk.read(position, chunk_size + len(pattern_bytes))
-        if not chunk:
+    while pos < total and len(hits) < limit:
+        buf = disk.read(pos, chunk + len(pat))
+        if not buf:
             break
-        index = 0
+        idx = 0
         while True:
-            index = chunk.find(pattern_bytes, index)
-            if index == -1:
+            idx = buf.find(pat, idx)
+            if idx == -1:
                 break
-            hit_offset = position + index
-            hits.append(hit_offset)
-            if len(hits) >= max_results:
+            hits.append(pos + idx)
+            if len(hits) >= limit:
                 break
-            index += len(pattern_bytes)
-        position += chunk_size
+            idx += len(pat)
+        pos += chunk
 
     return hits
 
 
-def find_candidates(disk, current_cluster, data_lba, sectors_per_cluster, bytes_per_sector, radius=50, limit=8, exclude=None, lang="code"):
-    cluster_size = sectors_per_cluster * bytes_per_sector
-    total_clusters = (disk.size() - data_lba * bytes_per_sector) // cluster_size + 2
-    candidates = []
+def candidates(disk, cur, data_lba, spc, bps, radius=50, limit=8, exclude=None, lang="code"):
+    # Build search order
+    csize = spc * bps
+    total = (disk.size() - data_lba * bps) // csize + 2
+    out = []
     seen = set(exclude or [])
-    seen.add(current_cluster)
+    seen.add(cur)
 
-    check_order = [cluster_id for cluster_id in range(current_cluster + 1, min(total_clusters, current_cluster + radius + 1))]
-    check_order += [cluster_id for cluster_id in range(current_cluster - 1, max(1, current_cluster - radius - 1), -1)]
+    order = list(range(cur + 1, min(total, cur + radius + 1)))
+    order += list(range(cur - 1, max(1, cur - radius - 1), -1))
+    is_bin = (lang.lower().lstrip(".") if lang else "code") in BINARY
 
-    clean_lang = lang.lower().lstrip(".") if lang else "code"
-    is_binary = clean_lang in ["png", "jpg", "jpeg", "zip", "docx", "xlsx", "pptx", "pdf", "ole", "doc", "xls", "ppt", "bin"]
-
-    for cluster_id in check_order:
-        if cluster_id in seen:
+    # Inspect candidate clusters
+    for cid in order:
+        if cid in seen:
             continue
-        raw_cluster_bytes = disk.cluster(cluster_id, data_lba, sectors_per_cluster, bytes_per_sector)
-        if not raw_cluster_bytes or raw_cluster_bytes[:4] == b"\x00\x00\x00\x00":
+        raw = disk.cluster(cid, data_lba, spc, bps)
+        if not raw or raw[:4] == b"\x00\x00\x00\x00":
             continue
-
-        stripped_cluster_bytes = raw_cluster_bytes.rstrip(b"\x00")
-        if len(stripped_cluster_bytes) < 64:
+        body = raw.rstrip(b"\x00")
+        if len(body) < 64:
             continue
+        ent = entropy(body)
 
-        cluster_entropy = entropy(stripped_cluster_bytes)
-
-        if is_binary:
-            if cluster_entropy >= 2.0:
-                preview_parts = []
-                for b in stripped_cluster_bytes[:60]:
-                    if 32 <= b <= 126:
-                        preview_parts.append(chr(b))
-                    else:
-                        preview_parts.append(".")
-                preview_text = "".join(preview_parts).strip()
+        if is_bin:
+            if ent >= 2.0:
+                preview = "".join(chr(b) if 32 <= b <= 126 else "." for b in body[:60]).strip()
                 tag = ""
-                if b"IEND" in stripped_cluster_bytes:
+                if b"IEND" in body:
                     tag = " [PNG IEND marker found]"
-                elif b"\xFF\xD9" in stripped_cluster_bytes:
+                elif b"\xFF\xD9" in body:
                     tag = " [JPEG EOI marker found]"
-                elif b"PK\x05\x06" in stripped_cluster_bytes:
+                elif b"PK\x05\x06" in body:
                     tag = " [ZIP EOCD marker found]"
-                elif b"PK\x01\x02" in stripped_cluster_bytes:
+                elif b"PK\x01\x02" in body:
                     tag = " [ZIP Central Directory found]"
-                elif b"PK\x03\x04" in stripped_cluster_bytes or b"PK" in stripped_cluster_bytes:
+                elif b"PK\x03\x04" in body or b"PK" in body:
                     tag = " [ZIP/DOCX marker found]"
-                elif b"%%EOF" in stripped_cluster_bytes:
+                elif b"%%EOF" in body:
                     tag = " [PDF EOF marker found]"
-                elif b"\xD0\xCF\x11\xE0" in stripped_cluster_bytes or b"WordDocument" in stripped_cluster_bytes or b"Workbook" in stripped_cluster_bytes:
+                elif b"\xD0\xCF\x11\xE0" in body or b"WordDocument" in body or b"Workbook" in body:
                     tag = " [OLE2 Compound Doc marker found]"
-                candidates.append({"cluster": cluster_id, "entropy": round(cluster_entropy, 2), "preview": preview_text + tag})
-                if len(candidates) >= limit:
+                out.append({"cluster": cid, "entropy": round(ent, 2), "preview": preview + tag})
+                if len(out) >= limit:
                     break
         else:
-            sample = stripped_cluster_bytes[:64]
-            ascii_chars = sum(1 for byte_val in sample if 32 <= byte_val <= 126 or byte_val in [10, 13, 9])
-            if ascii_chars / len(sample) < 0.65:
+            sample = body[:64]
+            ascii_cnt = sum(1 for b in sample if 32 <= b <= 126 or b in (10, 13, 9))
+            if ascii_cnt / len(sample) < 0.65:
                 continue
-
-            if 2.5 <= cluster_entropy <= 7.0:
-                preview_text = "".join(chr(b) if 32 <= b <= 126 else " " for b in stripped_cluster_bytes[:80]).strip()
-                candidates.append({"cluster": cluster_id, "entropy": round(cluster_entropy, 2), "preview": preview_text})
-                if len(candidates) >= limit:
+            if 2.5 <= ent <= 7.0:
+                preview = "".join(chr(b) if 32 <= b <= 126 else " " for b in body[:80]).strip()
+                out.append({"cluster": cid, "entropy": round(ent, 2), "preview": preview})
+                if len(out) >= limit:
                     break
 
-    return candidates
+    return out
 
 
-def search(disk, data_lba, sectors_per_cluster, bytes_per_sector, cluster=None, radius=50, limit=8, pattern=None, exclude=None, lang="code"):
-    results = []
+def search(disk, data_lba, spc, bps, cluster=None, radius=50, limit=8, pattern=None, exclude=None, lang="code"):
+    # Search pattern first
+    out = []
     if pattern:
-        hits = search_pattern(disk, pattern, max_results=limit * 2)
-        for offset in hits:
-            sector_number = offset // bytes_per_sector
-            if sector_number >= data_lba:
-                cluster_id = 2 + (sector_number - data_lba) // sectors_per_cluster
-                if exclude and cluster_id in exclude:
+        for off in find(disk, pattern, limit=limit * 2):
+            sec = off // bps
+            if sec >= data_lba:
+                cid = 2 + (sec - data_lba) // spc
+                if exclude and cid in exclude:
                     continue
-                results.append({"cluster": cluster_id, "offset": offset, "preview": str(pattern)})
-                if len(results) >= limit:
+                out.append({"cluster": cid, "offset": off, "preview": str(pattern)})
+                if len(out) >= limit:
                     break
-    if not results and cluster is not None:
-        return find_candidates(disk, cluster, data_lba, sectors_per_cluster, bytes_per_sector, radius=radius, limit=limit, exclude=exclude, lang=lang)
-    return results
+    if not out and cluster is not None:
+        return candidates(disk, cluster, data_lba, spc, bps, radius=radius, limit=limit, exclude=exclude, lang=lang)
+    return out
 
 
 def execute(disk, info, args, chain=None, lang="code"):
-    cluster = args.get("cluster")
-    if cluster is None and chain:
-        cluster = chain[-1]
-    if cluster is None:
-        cluster = 2
+    # Resolve search arguments
+    cid = args.get("cluster")
+    if cid is None:
+        cid = chain[-1] if chain else 2
     radius = args.get("radius", 50)
     limit = args.get("limit", 8)
     pattern = args.get("pattern")
-    search_lang = args.get("lang") or lang
+    slang = args.get("lang") or lang
+
     cands = search(
-        disk,
-        info["data_lba"],
-        info["spc"],
-        info["bps"],
-        cluster=cluster,
-        radius=radius,
-        limit=limit,
-        pattern=pattern,
-        exclude=chain,
-        lang=search_lang
+        disk, info["data_lba"], info["spc"], info["bps"],
+        cluster=cid, radius=radius, limit=limit,
+        pattern=pattern, exclude=chain, lang=slang
     )
     if not cands:
-        return f"No candidate clusters found within radius {radius} around cluster {cluster}."
+        return f"No candidate clusters found within radius {radius} around cluster {cid}."
+
+    # Format candidate report
     lines = []
     if chain:
-        prev_c = chain[-1]
-        prev_raw = disk.cluster(prev_c, info["data_lba"], info["spc"], info["bps"])
+        prev = chain[-1]
+        prev_raw = disk.cluster(prev, info["data_lba"], info["spc"], info["bps"])
         prev_tail = "".join(chr(b) if (32 <= b <= 126 or b in (10, 9)) and b != 27 else "." for b in prev_raw[-120:]).strip()
-        lines.append(f"Current chain tail from cluster {prev_c}:\n...{prev_tail}\n")
+        lines.append(f"Current chain tail from cluster {prev}:\n...{prev_tail}\n")
     lines.append(f"Found {len(cands)} candidate cluster entries:")
     for c in cands:
         lines.append(f"- Cluster {c['cluster']}: entropy={c.get('entropy', 0.0)} preview='{c.get('preview', '')}'")

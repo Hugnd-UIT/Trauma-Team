@@ -14,17 +14,18 @@ MBR_TYPES = {
 }
 
 
-def parse_mbr(raw):
+def mbr(raw):
+    # Parse MBR entries
     if len(raw) < 512 or raw[510:512] != b"\x55\xaa":
         return []
     parts = []
     for i in range(4):
         entry = raw[0x1BE + i * 16:0x1CE + i * 16]
         status = entry[0]
-        type_byte = entry[4]
+        kind = entry[4]
         if status not in (0x00, 0x80):
             return []
-        if type_byte == 0:
+        if kind == 0:
             continue
         start_lba = struct.unpack_from("<I", entry, 8)[0]
         sectors = struct.unpack_from("<I", entry, 12)[0]
@@ -33,7 +34,7 @@ def parse_mbr(raw):
         parts.append({
             "index": i + 1,
             "status": status,
-            "type_byte": type_byte,
+            "type_byte": kind,
             "start_lba": start_lba,
             "sectors": sectors,
             "scheme": "MBR"
@@ -41,37 +42,38 @@ def parse_mbr(raw):
     return parts
 
 
-def parse_gpt(disk):
-    gpt_head = disk.read(512, 512)
-    if len(gpt_head) < 512 or gpt_head[:8] != b"EFI PART":
+def gpt(disk):
+    # Parse GPT header
+    head = disk.read(512, 512)
+    if len(head) < 512 or head[:8] != b"EFI PART":
         return []
-    part_lba = struct.unpack_from("<Q", gpt_head, 0x48)[0]
-    num_entries = struct.unpack_from("<I", gpt_head, 0x50)[0]
-    entry_size = struct.unpack_from("<I", gpt_head, 0x54)[0]
-    if entry_size < 128 or num_entries == 0:
+    part_lba = struct.unpack_from("<Q", head, 0x48)[0]
+    count = struct.unpack_from("<I", head, 0x50)[0]
+    esize = struct.unpack_from("<I", head, 0x54)[0]
+    if esize < 128 or count == 0:
         return []
 
+    # Parse GPT entries
     parts = []
     idx = 1
-    for i in range(min(num_entries, 128)):
-        entry_raw = disk.read(part_lba * 512 + i * entry_size, entry_size)
-        if len(entry_raw) < 128:
+    for i in range(min(count, 128)):
+        raw = disk.read(part_lba * 512 + i * esize, esize)
+        if len(raw) < 128:
             break
-        type_guid = entry_raw[:16]
-        if type_guid == b"\x00" * 16:
+        guid = raw[:16]
+        if guid == b"\x00" * 16:
             continue
-        start_lba = struct.unpack_from("<Q", entry_raw, 0x20)[0]
-        end_lba = struct.unpack_from("<Q", entry_raw, 0x28)[0]
+        start_lba = struct.unpack_from("<Q", raw, 0x20)[0]
+        end_lba = struct.unpack_from("<Q", raw, 0x28)[0]
         if end_lba < start_lba:
             continue
-        sectors = end_lba - start_lba + 1
-        name = entry_raw[0x38:0x80].decode("utf-16le", errors="ignore").split("\x00")[0].strip()
+        name = raw[0x38:0x80].decode("utf-16le", errors="ignore").split("\x00")[0].strip()
         parts.append({
             "index": idx,
             "name": name,
-            "type_guid": type_guid.hex(),
+            "type_guid": guid.hex(),
             "start_lba": start_lba,
-            "sectors": sectors,
+            "sectors": end_lba - start_lba + 1,
             "scheme": "GPT"
         })
         idx += 1
@@ -79,43 +81,34 @@ def parse_gpt(disk):
 
 
 def scan(disk):
-    disk.set_partition(0)
+    # Probe partition schemes
+    disk.partition(0)
     sec0 = disk.sector(0)
 
-    gpt_parts = parse_gpt(disk)
-    if gpt_parts:
-        for p in gpt_parts:
-            p_sec = disk.read(p["start_lba"] * 512, 512)
-            p_fs = detect.parse(p_sec).get("fs", "UNKNOWN")
-            p["fs"] = p_fs
-        return gpt_parts
+    parts = gpt(disk)
+    if parts:
+        for p in parts:
+            sec = disk.read(p["start_lba"] * 512, 512)
+            p["fs"] = detect.parse(sec).get("fs", "UNKNOWN")
+        return parts
 
-    mbr_parts = parse_mbr(sec0)
-    if mbr_parts:
-        for p in mbr_parts:
-            p_sec = disk.read(p["start_lba"] * 512, 512)
-            p_fs = detect.parse(p_sec).get("fs", "UNKNOWN")
-            if p_fs == "UNKNOWN" and p["type_byte"] in MBR_TYPES:
-                p_fs = MBR_TYPES[p["type_byte"]]
-            p["fs"] = p_fs
-        return mbr_parts
+    parts = mbr(sec0)
+    if parts:
+        for p in parts:
+            sec = disk.read(p["start_lba"] * 512, 512)
+            fs = detect.parse(sec).get("fs", "UNKNOWN")
+            if fs == "UNKNOWN" and p["type_byte"] in MBR_TYPES:
+                fs = MBR_TYPES[p["type_byte"]]
+            p["fs"] = fs
+        return parts
 
-    raw_vbr = detect.parse(sec0)
-    if raw_vbr.get("fs") != "UNKNOWN":
-        return [{
-            "index": 1,
-            "name": "Volume 1",
-            "start_lba": 0,
-            "sectors": disk.size() // 512,
-            "fs": raw_vbr.get("fs"),
-            "scheme": "RAW"
-        }]
-
+    # Fallback raw volume
+    fs = detect.parse(sec0).get("fs", "UNKNOWN")
     return [{
         "index": 1,
         "name": "Volume 1",
         "start_lba": 0,
         "sectors": disk.size() // 512,
-        "fs": "UNKNOWN",
+        "fs": fs,
         "scheme": "RAW"
     }]

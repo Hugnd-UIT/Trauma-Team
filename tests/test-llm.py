@@ -39,8 +39,8 @@ class TestLLM(unittest.TestCase):
         self.assertEqual(state.facts["server.c"], [12, 15, 18])
 
         state.token(120, 40)
-        self.assertEqual(state.tin, 120)
-        self.assertEqual(state.tout, 40)
+        self.assertEqual(state.token_in, 120)
+        self.assertEqual(state.token_out, 40)
 
     def test_context_management(self):
         sample_short = "short text"
@@ -52,7 +52,7 @@ class TestLLM(unittest.TestCase):
 
         state.record(step=2, action="seam", detail={"candidate": 99}, result="reject")
         self.assertEqual(len(state.history), 1)
-        context.prune(seen_clusters=[99])
+        context.prune(seen=[99])
         self.assertEqual(len(state.history), 0)
 
     def test_llm_initialization(self):
@@ -123,7 +123,7 @@ class TestLLM(unittest.TestCase):
         bot_fb = LLM(model="test-model")
         bot_fb.client = DummyClient(fail_on_tools=True)
         res_fb, _, _ = bot_fb.call([{"role": "user", "content": "go"}], tools=prompt.SCHEMA)
-        self.assertFalse(bot_fb.supports_tools)
+        self.assertFalse(bot_fb.tool_mode)
         self.assertIsInstance(res_fb, str)
         self.assertIn("hex_search", res_fb)
 

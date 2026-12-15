@@ -55,18 +55,18 @@ class TestTools(unittest.TestCase):
         self.assertLessEqual(calc_entropy, 6.5)
 
         disk = disk_read.Disk(self.dummy_disk_path)
-        hits = hex_search.search_pattern(disk, "HEADER", max_results=1)
+        hits = hex_search.find(disk, "HEADER", limit=1)
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0], 9)
         disk.close()
 
     def test_file_validation_syntax(self):
         valid_bracket_code = "void init{ if (1) { return; } }"
-        is_ok, err = file_valid.check_brackets(valid_bracket_code)
+        is_ok, err = file_valid.brackets(valid_bracket_code)
         self.assertTrue(is_ok)
 
         unmatched_bracket = "void error{ return; } }"
-        is_ok, err = file_valid.check_brackets(unmatched_bracket)
+        is_ok, err = file_valid.brackets(unmatched_bracket)
         self.assertFalse(is_ok)
         self.assertIn("Unmatched", err)
 
@@ -91,7 +91,7 @@ class TestTools(unittest.TestCase):
 
         result = file_export.save(
             data=test_payload,
-            filename="_TARGET.C",
+            name="_TARGET.C",
             size=target_size,
             out_dir=out_directory,
             chain=[10, 12]
@@ -110,27 +110,27 @@ class TestTools(unittest.TestCase):
         with zipfile.ZipFile(bio, "w") as zf:
             zf.writestr("word/document.xml", "<w:p>test</w:p>")
         docx_bytes = bio.getvalue()
-        ok_zip, _ = file_valid.validate_zip(docx_bytes)
+        ok_zip, _ = file_valid.zip_ok(docx_bytes)
         self.assertTrue(ok_zip)
         ok_docx, _ = file_valid.validate(docx_bytes, "docx")
         self.assertTrue(ok_docx)
 
         png_bytes = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 0) + b"IEND\xaeB`\x82"
-        ok_png, _ = file_valid.validate_png(png_bytes)
+        ok_png, _ = file_valid.png(png_bytes)
         self.assertTrue(ok_png)
 
         jpg_bytes = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xFF\xD9"
-        ok_jpg, _ = file_valid.validate_jpg(jpg_bytes)
+        ok_jpg, _ = file_valid.jpg(jpg_bytes)
         self.assertTrue(ok_jpg)
 
         pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
-        ok_pdf, _ = file_valid.validate_pdf(pdf_bytes)
+        ok_pdf, _ = file_valid.pdf(pdf_bytes)
         self.assertTrue(ok_pdf)
 
         ole_bytes = bytearray(1024)
         ole_bytes[:8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"
         struct.pack_into("<H", ole_bytes, 0x1E, 9)
-        ok_ole, _ = file_valid.validate_ole(bytes(ole_bytes))
+        ok_ole, _ = file_valid.ole(bytes(ole_bytes))
         self.assertTrue(ok_ole)
 
     def test_file_read_execution(self):
@@ -152,30 +152,30 @@ class TestTools(unittest.TestCase):
         disk.close()
 
     def test_parse_chain_flat_vs_range(self):
-        self.assertEqual(file_valid.parse_chain({"chain": [263, 266]}, fallback_chain=[263]), [263, 266])
-        self.assertEqual(file_valid.parse_chain({"chain": [[263, 266]]}, fallback_chain=[263]), [263, 264, 265, 266])
-        self.assertEqual(file_valid.parse_chain({"range": [263, 266]}, fallback_chain=[263]), [263, 264, 265, 266])
-        self.assertEqual(file_valid.parse_chain({"chain": [[105, 107], [203, 204]]}, fallback_chain=[105]), [105, 106, 107, 203, 204])
-        self.assertEqual(file_valid.parse_chain({"chain": "263..266"}, fallback_chain=[263]), [263, 264, 265, 266])
+        self.assertEqual(file_valid.parse({"chain": [263, 266]}, fallback=[263]), [263, 266])
+        self.assertEqual(file_valid.parse({"chain": [[263, 266]]}, fallback=[263]), [263, 264, 265, 266])
+        self.assertEqual(file_valid.parse({"range": [263, 266]}, fallback=[263]), [263, 264, 265, 266])
+        self.assertEqual(file_valid.parse({"chain": [[105, 107], [203, 204]]}, fallback=[105]), [105, 106, 107, 203, 204])
+        self.assertEqual(file_valid.parse({"chain": "263..266"}, fallback=[263]), [263, 264, 265, 266])
 
     def test_jpg_deep_huffman_validation(self):
         jpg_path = os.path.join(project_root, "tests", "data", "images", "tests.jpg")
         with open(jpg_path, "rb") as f:
             orig = f.read()
 
-        ok_orig, _ = file_valid.validate_jpg(orig)
+        ok_orig, _ = file_valid.jpg(orig)
         self.assertTrue(ok_orig)
 
         chunks = [orig[i:i + 4096] for i in range(0, len(orig), 4096)]
         for i in range(1, len(chunks) - 2):
             swapped = list(chunks)
             swapped[i], swapped[i + 1] = swapped[i + 1], swapped[i]
-            ok_swap, _ = file_valid.validate_jpg(b"".join(swapped))
+            ok_swap, _ = file_valid.jpg(b"".join(swapped))
             self.assertFalse(ok_swap)
 
-        ok_prefix_bad, _ = file_valid.validate_jpg(chunks[0] + chunks[1] + chunks[3], complete=False)
+        ok_prefix_bad, _ = file_valid.jpg(chunks[0] + chunks[1] + chunks[3], complete=False)
         self.assertFalse(ok_prefix_bad)
-        ok_prefix_good, _ = file_valid.validate_jpg(chunks[0] + chunks[1] + chunks[2], complete=False)
+        ok_prefix_good, _ = file_valid.jpg(chunks[0] + chunks[1] + chunks[2], complete=False)
         self.assertTrue(ok_prefix_good)
 
     def test_ole_and_pdf_deep_carving_and_validation(self):
@@ -184,29 +184,29 @@ class TestTools(unittest.TestCase):
         xls_path = os.path.join(project_root, "tests", "data", "tests.xls")
         with open(xls_path, "rb") as f:
             xls_bytes = f.read()
-        ok_xls_full, _ = file_valid.validate_ole(xls_bytes)
+        ok_xls_full, _ = file_valid.ole(xls_bytes)
         self.assertTrue(ok_xls_full)
-        ok_xls_trunc, _ = file_valid.validate_ole(xls_bytes[:9216])
+        ok_xls_trunc, _ = file_valid.ole(xls_bytes[:9216])
         self.assertFalse(ok_xls_trunc)
-        sz_trunc, ext_trunc = carver.calc_ole_size(xls_bytes[:524288], 0)
+        sz_trunc, ext_trunc = carver.ole(xls_bytes[:524288], 0)
         self.assertIsNone(sz_trunc)
-        sz_full, ext_full = carver.calc_ole_size(xls_bytes, 0)
+        sz_full, ext_full = carver.ole(xls_bytes, 0)
         self.assertEqual(sz_full, len(xls_bytes))
         self.assertEqual(ext_full, "xls")
 
         ppt_path = os.path.join(project_root, "tests", "data", "tests.ppt")
         with open(ppt_path, "rb") as f:
             ppt_bytes = f.read()
-        sz_ppt, ext_ppt = carver.calc_ole_size(ppt_bytes, 0)
+        sz_ppt, ext_ppt = carver.ole(ppt_bytes, 0)
         self.assertEqual(sz_ppt, len(ppt_bytes))
         self.assertEqual(ext_ppt, "ppt")
 
         pdf_path = os.path.join(project_root, "tests", "data", "docs", "tests.pdf")
         with open(pdf_path, "rb") as f:
             pdf_bytes = f.read()
-        ok_pdf_full, _ = file_valid.validate_pdf(pdf_bytes)
+        ok_pdf_full, _ = file_valid.pdf(pdf_bytes)
         self.assertTrue(ok_pdf_full)
-        sz_pdf = carver.calc_pdf_size(pdf_bytes + b"\x00" * 64 + b"%PDF-1.4\n%%EOF", 0)
+        sz_pdf = carver.pdf(pdf_bytes + b"\x00" * 64 + b"%PDF-1.4\n%%EOF", 0)
         self.assertEqual(sz_pdf, len(pdf_bytes))
 
 
