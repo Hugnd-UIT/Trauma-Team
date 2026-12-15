@@ -55,45 +55,90 @@ def calc_ole_size(raw, start=0):
         return None, None
     sector_size = 1 << sector_shift
     fat_sectors = struct.unpack_from("<I", raw, start + 0x2C)[0]
+    first_difat_sec = struct.unpack_from("<I", raw, start + 0x44)[0]
+    num_difat_secs = struct.unpack_from("<I", raw, start + 0x48)[0]
     difat = list(struct.unpack_from("<109I", raw, start + 0x4C))
+
+    if fat_sectors > 109 and num_difat_secs > 0:
+        cur_d = first_difat_sec
+        for _ in range(num_difat_secs):
+            if cur_d >= 0xFFFFFFFC:
+                break
+            d_off = start + (cur_d + 1) * sector_size
+            if d_off + sector_size > len(raw):
+                return None, None
+            d_entries = struct.unpack_from(f"<{sector_size // 4}I", raw, d_off)
+            difat.extend(d_entries[:-1])
+            cur_d = d_entries[-1]
+
     max_sec = -1
-    for i in range(min(fat_sectors, 109)):
+    entries_per_sec = sector_size // 4
+    for i in range(min(fat_sectors, len(difat))):
         fat_sec = difat[i]
         if fat_sec >= 0xFFFFFFFC:
             continue
         off = start + (fat_sec + 1) * sector_size
         if off + sector_size > len(raw):
-            break
-        entries = struct.unpack_from(f"<{sector_size // 4}I", raw, off)
+            return None, None
+        entries = struct.unpack_from(f"<{entries_per_sec}I", raw, off)
         for idx, val in enumerate(entries):
             if val != 0xFFFFFFFF:
-                sec_num = i * (sector_size // 4) + idx
+                sec_num = i * entries_per_sec + idx
                 if sec_num > max_sec:
                     max_sec = sec_num
-    sniff = raw[start:start + min(len(raw) - start, 65536)]
+
+    if max_sec >= 0:
+        size = (max_sec + 2) * sector_size
+    elif fat_sectors == 0:
+        size = sector_size * 2
+    else:
+        return None, None
+
+    if start + size > len(raw):
+        return None, None
+
+    sniff = raw[start:start + size]
     ext = "doc"
-    if b"W\x00o\x00r\x00k\x00b\x00o\x00o\x00k" in sniff or b"B\x00o\x00o\x00k" in sniff:
+    if b"W\x00o\x00r\x00k\x00b\x00o\x00o\x00k" in sniff or b"B\x00o\x00o\x00k\x00\x00" in sniff:
         ext = "xls"
     elif b"P\x00o\x00w\x00e\x00r\x00P\x00o\x00i\x00n\x00t" in sniff:
         ext = "ppt"
-    elif b"W\x00o\x00r\x00d\x00D\x00o\x00c" in sniff:
+    elif b"W\x00o\x00r\x00d\x00D\x00o\x00c\x00u\x00m\x00e\x00n\x00t" in sniff:
         ext = "doc"
-    if max_sec >= 0:
-        size = (max_sec + 2) * sector_size
-    else:
-        size = max(sector_size * 2, (1 + fat_sectors) * sector_size)
     return size, ext
 
 
 def calc_pdf_size(raw, start=0):
     max_bound = min(len(raw), start + 100 * 1024 * 1024)
     idx = raw.find(b"%%EOF", start, max_bound)
-    if idx != -1:
-        end = idx + 5
-        while end < len(raw) and raw[end:end + 1] in (b"\r", b"\n"):
+    if idx == -1:
+        return None
+
+    end = idx + 5
+    while end < max_bound and raw[end:end + 1] in (b"\r", b"\n"):
+        end += 1
+
+    stop_sigs = (
+        b"%PDF-",
+        b"\x89PNG\r\n\x1a\n",
+        b"\xFF\xD8\xFF",
+        b"PK\x03\x04",
+        b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1",
+        b"\x00" * 16
+    )
+
+    while end < max_bound:
+        next_eof = raw.find(b"%%EOF", end, max_bound)
+        if next_eof == -1:
+            break
+        segment = raw[end:next_eof]
+        if any(sig in segment for sig in stop_sigs):
+            break
+        end = next_eof + 5
+        while end < max_bound and raw[end:end + 1] in (b"\r", b"\n"):
             end += 1
-        return end - start
-    return None
+
+    return end - start
 
 
 def classify_text_ext(text):

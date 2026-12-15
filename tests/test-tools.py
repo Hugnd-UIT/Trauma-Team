@@ -177,6 +177,37 @@ class TestTools(unittest.TestCase):
         ok_prefix_good, _ = file_valid.validate_jpg(chunks[0] + chunks[1] + chunks[2], complete=False)
         self.assertTrue(ok_prefix_good)
 
+    def test_ole_and_pdf_deep_carving_and_validation(self):
+        carver = importlib.import_module("utils.carver")
+
+        xls_path = os.path.join(project_root, "tests", "data", "tests.xls")
+        with open(xls_path, "rb") as f:
+            xls_bytes = f.read()
+        ok_xls_full, _ = file_valid.validate_ole(xls_bytes)
+        self.assertTrue(ok_xls_full)
+        ok_xls_trunc, _ = file_valid.validate_ole(xls_bytes[:9216])
+        self.assertFalse(ok_xls_trunc)
+        sz_trunc, ext_trunc = carver.calc_ole_size(xls_bytes[:524288], 0)
+        self.assertIsNone(sz_trunc)
+        sz_full, ext_full = carver.calc_ole_size(xls_bytes, 0)
+        self.assertEqual(sz_full, len(xls_bytes))
+        self.assertEqual(ext_full, "xls")
+
+        ppt_path = os.path.join(project_root, "tests", "data", "tests.ppt")
+        with open(ppt_path, "rb") as f:
+            ppt_bytes = f.read()
+        sz_ppt, ext_ppt = carver.calc_ole_size(ppt_bytes, 0)
+        self.assertEqual(sz_ppt, len(ppt_bytes))
+        self.assertEqual(ext_ppt, "ppt")
+
+        pdf_path = os.path.join(project_root, "tests", "data", "docs", "tests.pdf")
+        with open(pdf_path, "rb") as f:
+            pdf_bytes = f.read()
+        ok_pdf_full, _ = file_valid.validate_pdf(pdf_bytes)
+        self.assertTrue(ok_pdf_full)
+        sz_pdf = carver.calc_pdf_size(pdf_bytes + b"\x00" * 64 + b"%PDF-1.4\n%%EOF", 0)
+        self.assertEqual(sz_pdf, len(pdf_bytes))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

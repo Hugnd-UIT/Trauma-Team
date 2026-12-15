@@ -202,6 +202,42 @@ def validate_ole(content):
     sector_shift = struct.unpack_from("<H", raw, 0x1E)[0]
     if sector_shift not in (9, 12):
         return False, "Invalid OLE2 sector shift"
+    sector_size = 1 << sector_shift
+    fat_sectors = struct.unpack_from("<I", raw, 0x2C)[0]
+    if fat_sectors > 0:
+        first_difat_sec = struct.unpack_from("<I", raw, 0x44)[0]
+        num_difat_secs = struct.unpack_from("<I", raw, 0x48)[0]
+        difat = list(struct.unpack_from("<109I", raw, 0x4C))
+        if fat_sectors > 109 and num_difat_secs > 0:
+            cur_d = first_difat_sec
+            for _ in range(num_difat_secs):
+                if cur_d >= 0xFFFFFFFC:
+                    break
+                d_off = (cur_d + 1) * sector_size
+                if d_off + sector_size > len(raw):
+                    return False, f"Truncated OLE2 file: missing DIFAT sector {cur_d}"
+                d_entries = struct.unpack_from(f"<{sector_size // 4}I", raw, d_off)
+                difat.extend(d_entries[:-1])
+                cur_d = d_entries[-1]
+        max_sec = -1
+        entries_per_sec = sector_size // 4
+        for i in range(min(fat_sectors, len(difat))):
+            fat_sec = difat[i]
+            if fat_sec >= 0xFFFFFFFC:
+                continue
+            off = (fat_sec + 1) * sector_size
+            if off + sector_size > len(raw):
+                return False, f"Truncated OLE2 file: missing FAT sector {fat_sec}"
+            entries = struct.unpack_from(f"<{entries_per_sec}I", raw, off)
+            for idx, val in enumerate(entries):
+                if val != 0xFFFFFFFF:
+                    sec_num = i * entries_per_sec + idx
+                    if sec_num > max_sec:
+                        max_sec = sec_num
+        if max_sec >= 0:
+            expected_size = (max_sec + 2) * sector_size
+            if len(raw) < expected_size:
+                return False, f"Truncated OLE2 file: expected at least {expected_size} bytes, got {len(raw)}"
     return True, None
 
 
@@ -505,6 +541,17 @@ def validate_pdf(content):
         return False, "Invalid PDF header"
     if b"%%EOF" not in raw:
         return False, "Missing PDF EOF marker"
+    if len(raw) > 512:
+        if b"obj" not in raw or b"endobj" not in raw:
+            return False, "Missing PDF object definitions"
+        m_xref = list(re.finditer(rb"startxref\s+(\d+)\s+%%EOF", raw))
+        if not m_xref:
+            return False, "Missing PDF startxref before EOF"
+        last_off = int(m_xref[-1].group(1))
+        if last_off <= 0 or last_off >= len(raw):
+            return False, f"Invalid PDF startxref offset {last_off}"
+        if not raw.rstrip(b"\r\n\t \x00").endswith(b"%%EOF"):
+            return False, "PDF payload does not terminate at %%EOF"
     return True, None
 
 
