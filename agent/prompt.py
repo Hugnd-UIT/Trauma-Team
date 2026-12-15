@@ -117,6 +117,12 @@ SCHEMA = [
                 "properties": {
                     "chain": {
                         "type": "array",
+                        "items": {
+                            "anyOf": [
+                                {"type": "integer"},
+                                {"type": "array", "items": {"type": "integer"}}
+                            ]
+                        },
                         "description": "Cluster list or ranges like [[114, 701]]"
                     },
                     "mode": {
@@ -144,6 +150,12 @@ SCHEMA = [
                 "properties": {
                     "chain": {
                         "type": "array",
+                        "items": {
+                            "anyOf": [
+                                {"type": "integer"},
+                                {"type": "array", "items": {"type": "integer"}}
+                            ]
+                        },
                         "description": "Cluster list or ranges like [[114, 701]] or [[114, 1322], [1324, 2532]]"
                     },
                     "lang": {"type": "string"}
@@ -162,6 +174,12 @@ SCHEMA = [
                 "properties": {
                     "chain": {
                         "type": "array",
+                        "items": {
+                            "anyOf": [
+                                {"type": "integer"},
+                                {"type": "array", "items": {"type": "integer"}}
+                            ]
+                        },
                         "description": "Cluster list or ranges like [[114, 1322], [1324, 2532]]"
                     },
                     "name": {"type": "string"},

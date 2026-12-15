@@ -103,6 +103,7 @@ class TestTools(unittest.TestCase):
         expected_slice = test_payload[:target_size]
         expected_sha = hashlib.sha256(expected_slice).hexdigest()
         self.assertEqual(result.get("sha256"), expected_sha)
+        self.assertTrue(os.path.exists(os.path.join(self.temp_dir, "chain.json")))
 
     def test_binary_format_validation(self):
         bio = io.BytesIO()

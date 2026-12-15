@@ -65,6 +65,68 @@ class TestLLM(unittest.TestCase):
             self.assertEqual(tin, 0)
             self.assertEqual(tout, 0)
 
+    def test_llm_native_tools_and_fallback(self):
+        class DummyFn:
+            def __init__(self, name, arguments):
+                self.name = name
+                self.arguments = arguments
+
+        class DummyTC:
+            def __init__(self, name, arguments):
+                self.function = DummyFn(name, arguments)
+
+        class DummyMsg:
+            def __init__(self, content="", tool_calls=None):
+                self.content = content
+                self.tool_calls = tool_calls
+
+        class DummyChoice:
+            def __init__(self, message):
+                self.message = message
+
+        class DummyUsage:
+            def __init__(self, pt, ct):
+                self.prompt_tokens = pt
+                self.completion_tokens = ct
+
+        class DummyRes:
+            def __init__(self, message, pt=10, ct=5):
+                self.choices = [DummyChoice(message)]
+                self.usage = DummyUsage(pt, ct)
+
+        class DummyCompletions:
+            def __init__(self, fail_on_tools=False):
+                self.fail_on_tools = fail_on_tools
+                self.seen_kwargs = []
+
+            def create(self, **kwargs):
+                self.seen_kwargs.append(kwargs)
+                if self.fail_on_tools and "tools" in kwargs:
+                    raise RuntimeError("400 Bad Request: tools schema not supported")
+                if "tools" in kwargs:
+                    return DummyRes(DummyMsg("checking chain", [DummyTC("file_valid", '{"chain": [2, 7, 8], "lang": "xlsx"}')]))
+                return DummyRes(DummyMsg('{"thought": "fallback", "tool": "hex_search", "args": {"cluster": 2}}'))
+
+        class DummyClient:
+            def __init__(self, fail_on_tools=False):
+                self.chat = type("Chat", (), {"completions": DummyCompletions(fail_on_tools)})()
+
+        bot = LLM(model="test-model")
+        bot.client = DummyClient(fail_on_tools=False)
+        res, tin, tout = bot.call([{"role": "user", "content": "go"}], tools=prompt.SCHEMA)
+        self.assertIsInstance(res, list)
+        self.assertEqual(res[0]["function"]["name"], "file_valid")
+        self.assertEqual(res[0]["thought"], "checking chain")
+        self.assertEqual(tin, 10)
+        self.assertEqual(tout, 5)
+
+        bot_fb = LLM(model="test-model")
+        bot_fb.client = DummyClient(fail_on_tools=True)
+        res_fb, _, _ = bot_fb.call([{"role": "user", "content": "go"}], tools=prompt.SCHEMA)
+        self.assertFalse(bot_fb.supports_tools)
+        self.assertIsInstance(res_fb, str)
+        self.assertIn("hex_search", res_fb)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

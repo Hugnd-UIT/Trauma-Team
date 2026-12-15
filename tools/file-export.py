@@ -6,7 +6,7 @@ import importlib
 file_valid = importlib.import_module("tools.file-valid")
 
 
-def save(data, filename, size=None, out_dir="outputs/recovered", chain=None):
+def save(data, filename, size=None, out_dir="outputs/recovered", chain=None, chain_path=None):
     os.makedirs(out_dir, exist_ok=True)
     payload = data[:size] if size is not None else data
 
@@ -19,9 +19,11 @@ def save(data, filename, size=None, out_dir="outputs/recovered", chain=None):
 
     sha = hashlib.sha256(payload).hexdigest()
 
-    # Update outputs/chain.json
-    chain_path = os.path.join("outputs", "chain.json")
-    os.makedirs(os.path.dirname(chain_path), exist_ok=True)
+    # Update chain.json alongside the recovered directory
+    if chain_path is None:
+        parent_dir = os.path.dirname(os.path.normpath(out_dir)) or "outputs"
+        chain_path = os.path.join(parent_dir, "chain.json")
+    os.makedirs(os.path.dirname(chain_path) or ".", exist_ok=True)
     chains = {}
     if os.path.exists(chain_path) and os.path.getsize(chain_path) > 0:
         try:

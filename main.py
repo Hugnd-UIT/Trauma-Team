@@ -3,6 +3,7 @@ import re
 import sys
 import time
 import json
+import shutil
 import importlib
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -110,7 +111,7 @@ def recover_fat_multi(disk, item, info, bot, log):
 
         text_response = None
         for attempt in range(5):
-            text_response, tokens_in, tokens_out = bot.call(messages)
+            text_response, tokens_in, tokens_out = bot.call(messages, tools=prompt.SCHEMA)
             state.token(tokens_in, tokens_out)
 
             is_err = not text_response or (isinstance(text_response, str) and text_response.startswith("[!]"))
@@ -143,6 +144,7 @@ def recover_fat_multi(disk, item, info, bot, log):
             elif isinstance(first_call, dict) and "function" in first_call:
                 tool = first_call["function"].get("name", "")
                 raw_args = first_call["function"].get("arguments", "{}")
+                thought = first_call.get("thought", "")
             else:
                 tool = ""
                 raw_args = "{}"
@@ -153,7 +155,7 @@ def recover_fat_multi(disk, item, info, bot, log):
                     args = {}
             elif isinstance(raw_args, dict):
                 args = raw_args
-            text_response = json.dumps({"tool": tool, "args": args})
+            text_response = json.dumps({"thought": thought, "tool": tool, "args": args})
 
         elif isinstance(text_response, str):
             clean_resp = text_response.strip()
@@ -349,16 +351,17 @@ def load_env():
                     os.environ.setdefault(key.strip(), value.strip())
 
 
-def save_info_report(img_path, info, items, results):
-    os.makedirs("outputs", exist_ok=True)
-    report_path = os.path.join("outputs", "info.json")
+def save_info_report(img_path, partition_reports, all_results, out_root="outputs"):
+    os.makedirs(out_root, exist_ok=True)
+    report_path = os.path.join(out_root, "info.json")
+    total_items = sum(p.get("total_items", 0) for p in partition_reports)
     with open(report_path, "w", encoding="utf-8") as file_pointer:
         json.dump({
             "image": img_path,
-            "fs": info,
-            "total_items": len(items),
-            "recovered_count": len(results),
-            "recovered_files": results
+            "partitions": partition_reports,
+            "total_items": total_items,
+            "recovered_count": len(all_results),
+            "recovered_files": all_results
         }, file_pointer, indent=2)
 
 
@@ -369,13 +372,26 @@ def run(img_path):
     except Exception:
         pass
     load_env()
-    log = setup_logger("outputs/recovery.log")
+
+    img_stem = os.path.splitext(os.path.basename(img_path))[0] or "default"
+    out_root = os.path.join("outputs", img_stem)
+    recovered_dir = os.path.join(out_root, "recovered")
+    if os.path.exists(recovered_dir):
+        shutil.rmtree(recovered_dir)
+    os.makedirs(recovered_dir, exist_ok=True)
+    for stale in ("chain.json", "recovery.log"):
+        stale_path = os.path.join(out_root, stale)
+        if os.path.exists(stale_path):
+            os.remove(stale_path)
+
+    log = setup_logger(os.path.join(out_root, "recovery.log"))
     for b_line in BANNER.strip().splitlines():
         log.info(b_line)
 
     with disk_read.Disk(img_path) as disk:
         partitions = parse_mod.scan(disk)
         log.info(f"Image: {img_path}")
+        log.info(f"Output directory: {out_root}")
         if len(partitions) > 1 or partitions[0].get("scheme") in ("MBR", "GPT"):
             scheme = partitions[0].get("scheme")
             log.info(f"Partition table: {scheme} - {len(partitions)} partition")
@@ -388,6 +404,7 @@ def run(img_path):
         total_recovered = 0
         total_deleted = 0
         all_results = []
+        partition_reports = []
 
         for part in partitions:
             disk.set_partition(part["start_lba"])
@@ -412,8 +429,17 @@ def run(img_path):
             deleted_files = [item for item in items if item.get("deleted") and not item.get("is_dir")]
             total_deleted += len(deleted_files)
             bot = LLM()
-            results = []
-            save_info_report(img_path, info, items, results)
+            part_report = {
+                "index": part["index"],
+                "label": p_label,
+                "start_lba": part["start_lba"],
+                "fs": info,
+                "total_items": len(items),
+                "deleted_count": len(deleted_files),
+                "recovered_count": 0
+            }
+            partition_reports.append(part_report)
+            save_info_report(img_path, partition_reports, all_results, out_root=out_root)
 
             for item in deleted_files:
                 name = item["name"]
@@ -457,28 +483,30 @@ def run(img_path):
                 if not chain or not payload:
                     log.info("[!] FAILED: Unrecoverable!")
                     state.update(name, "failed", chain=[])
-                    save_info_report(img_path, info, items, results)
+                    save_info_report(img_path, partition_reports, all_results, out_root=out_root)
                     continue
 
                 valid, err = file_valid.validate(payload, lang)
                 if not valid:
                     log.info(f"[!] FAILED: AST verification failed: {err}")
                     state.update(name, "failed", chain=chain)
-                    save_info_report(img_path, info, items, results)
+                    save_info_report(img_path, partition_reports, all_results, out_root=out_root)
                     continue
                 else:
                     log.info(f"[+] Done. Verified: PASSED 100% - {lang} grammar valid")
 
-                res = file_export.save(payload, name, size=size, chain=chain)
+                res = file_export.save(payload, name, size=size, out_dir=recovered_dir, chain=chain)
+                res["partition"] = p_label
+                res["fs"] = fs_type
                 state.update(name, "done", chain=chain)
-                results.append(res)
+                part_report["recovered_count"] += 1
                 all_results.append(res)
                 total_recovered += 1
                 log.info(f"Saved -> {res['path']}")
                 log.info(f"SHA-256: {res['sha256']}")
-                save_info_report(img_path, info, items, results)
+                save_info_report(img_path, partition_reports, all_results, out_root=out_root)
 
-            save_info_report(img_path, info, items, results)
+            save_info_report(img_path, partition_reports, all_results, out_root=out_root)
 
         log.info("=== MISSION COMPLETE ===")
         log.info(f"[+] Done. Files recovered: {total_recovered} / {total_deleted}")
