@@ -157,6 +157,26 @@ class TestTools(unittest.TestCase):
         self.assertEqual(file_valid.parse_chain({"chain": [[105, 107], [203, 204]]}, fallback_chain=[105]), [105, 106, 107, 203, 204])
         self.assertEqual(file_valid.parse_chain({"chain": "263..266"}, fallback_chain=[263]), [263, 264, 265, 266])
 
+    def test_jpg_deep_huffman_validation(self):
+        jpg_path = os.path.join(project_root, "tests", "data", "images", "tests.jpg")
+        with open(jpg_path, "rb") as f:
+            orig = f.read()
+
+        ok_orig, _ = file_valid.validate_jpg(orig)
+        self.assertTrue(ok_orig)
+
+        chunks = [orig[i:i + 4096] for i in range(0, len(orig), 4096)]
+        for i in range(1, len(chunks) - 2):
+            swapped = list(chunks)
+            swapped[i], swapped[i + 1] = swapped[i + 1], swapped[i]
+            ok_swap, _ = file_valid.validate_jpg(b"".join(swapped))
+            self.assertFalse(ok_swap)
+
+        ok_prefix_bad, _ = file_valid.validate_jpg(chunks[0] + chunks[1] + chunks[3], complete=False)
+        self.assertFalse(ok_prefix_bad)
+        ok_prefix_good, _ = file_valid.validate_jpg(chunks[0] + chunks[1] + chunks[2], complete=False)
+        self.assertTrue(ok_prefix_good)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
