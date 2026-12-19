@@ -19,6 +19,7 @@ builder = importlib.import_module("src.build")
 parser = importlib.import_module("src.parse")
 router = importlib.import_module("file-systems.router")
 fat_info = importlib.import_module("file-systems.fat.fat-info")
+solver = importlib.import_module("tools.stream-solve")
 
 from agent.llm import LLM
 from agent import state, context, prompt
@@ -149,7 +150,7 @@ def decode(resp, chain):
     return thought, tool, args, resp
 
 
-def recover(disk, item, info, bot, log, locked=None):
+def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
     # Initialize recovery state
     csize = info["csize"]
     spc = info["spc"]
@@ -169,8 +170,9 @@ def recover(disk, item, info, bot, log, locked=None):
         return b"", []
 
     state.history = []
-    chain = [start]
-    user = prompt.USER.format(name=name, lang=lang, size=size, needed=needed, chain=chain, progress=len(chain), rejected="none")
+    chain = list(seed_chain) if (seed_chain and seed_chain[0] == start) else [start]
+    lbl = f"{display(chain)} total={len(chain)}/{needed} tail={chain[-1]}" if len(chain) > 40 else str(chain)
+    user = prompt.USER.format(name=name, lang=lang, size=size, needed=needed, chain=lbl, progress=len(chain), rejected="none")
     messages = context.build(user)
 
     step = 0
@@ -485,20 +487,17 @@ def run(img):
                     log.info("Method: FAT single cluster")
                 elif fs.startswith("FAT") and size > info["csize"]:
                     locked = {c: o for c, o in claimed.items() if o != owner and c != item.get("cluster", 0)}
-                    needed = (size + info["csize"] - 1) // info["csize"]
-                    start = item.get("cluster", 0)
-                    fast = list(range(start, start + needed))
-                    if start >= 2 and lang not in ("txt", "") and not any(c in locked for c in fast[1:]):
-                        cand_payload = b"".join(disk.cluster(c, info["data_lba"], info["spc"], info["bps"]) for c in fast)[:size]
-                        ok_fast, _ = validator.validate(cand_payload, lang)
-                        if ok_fast:
-                            payload, chain = cand_payload, fast
-                            log.info("Method: FAT contiguous fast-path")
-                    if not chain:
+                    t0 = time.monotonic()
+                    s_payload, s_chain, s_status = solver.solve(disk, info, item, locked=locked)
+                    if s_status == "ok" and s_payload:
+                        payload, chain = s_payload, s_chain
+                        log.info(f"Method: FAT run-extending solver ({solver.runs(chain)} runs, {time.monotonic() - t0:.2f}s)")
+                    else:
+                        seed = s_chain if s_chain and len(s_chain) > 1 else None
                         log.info("Method: FAT multi clusters")
-                        payload, chain = recover(disk, item, info, bot, log, locked=locked)
+                        payload, chain = recover(disk, item, info, bot, log, locked=locked, seed_chain=seed)
                     if chain:
-                        log.info(f"Final chain: {chain}")
+                        log.info(f"Final chain: {display(chain)}")
 
                 if not chain or not payload:
                     log.info("[!] FAILED: Unrecoverable!")

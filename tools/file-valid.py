@@ -36,6 +36,7 @@ STARTERS = {
 
 CODE_LANGS = set(KEYWORDS.keys()) | {"py", "json"}
 BINARY_LANGS = {"zip", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "pdf", "ole"}
+FOREIGN_SIGS = (b"PK\x03\x04", b"\x89PNG\r\n\x1a\n", b"\xFF\xD8\xFF", b"%PDF-", b"\xD0\xCF\x11\xE0")
 
 
 def brackets(text):
@@ -542,6 +543,29 @@ def pdf(content):
     return True, None
 
 
+def txt(content, complete=True):
+    # Validate plain UTF-8 text without binary artifacts
+    raw = content if isinstance(content, (bytes, bytearray)) else str(content).encode("utf-8", errors="ignore")
+    body = raw.rstrip(b"\x00") if complete else raw
+    if not body:
+        return (False, "Empty text file") if complete else (True, None)
+    if b"\x00" in body:
+        return False, "Unexpected null byte in text stream"
+    for sig in FOREIGN_SIGS:
+        if body.startswith(sig) or sig in body:
+            return False, f"Foreign binary signature detected in text: {sig!r}"
+    if any(b < 32 and b not in (9, 10, 13) for b in body):
+        return False, "Binary control byte detected in text"
+    try:
+        body.decode("utf-8")
+    except UnicodeDecodeError as e:
+        # Allow a single split UTF-8 codepoint at the end of a partial stream
+        if not complete and e.end == len(body) and len(body) - e.start <= 3:
+            return True, None
+        return False, f"Invalid UTF-8 byte sequence at offset {e.start}"
+    return True, None
+
+
 def validate(content, lang):
     # Dispatch format validator
     raw = content if isinstance(content, (bytes, bytearray)) else str(content).encode("utf-8", errors="ignore")
@@ -565,9 +589,42 @@ def validate(content, lang):
         return jpg(raw, complete=True)
     if kind == "pdf":
         return pdf(raw)
+    if kind in ("txt", ""):
+        return txt(raw, complete=True)
 
     text = raw.decode("utf-8", errors="ignore").rstrip("\x00")
     return code(text, kind)
+
+
+def partial(payload, lang):
+    # Validate an incomplete cluster stream prefix using format rules
+    kind = (lang or "").lower().lstrip(".")
+    if kind in ("zip", "docx", "xlsx", "pptx"):
+        return zip_ok(payload, complete=False)
+    if kind in ("jpg", "jpeg") and len(payload) > 512:
+        return jpg(payload, complete=False)
+    if kind == "png":
+        return png(payload, complete=False)
+    if kind in ("txt", ""):
+        return txt(payload, complete=False)
+    if kind in CODE_LANGS:
+        if b"\x00" in payload:
+            return False, "Unexpected null byte in source stream"
+        text = payload.decode("utf-8", errors="ignore")
+        if kind == "c" and re.search(r"\b(class\s+\w+|namespace\s+\w+|<iostream>|<vector>|std::)\b", text):
+            return False, "C++ syntax detected in C source."
+        clean = re.sub(r"//.*|/\*.*?\*/", " ", text, flags=re.DOTALL)
+        clean = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', " ", clean)
+        tokens = re.findall(r"[a-zA-Z_]\w*|[^\s\w]", clean)
+        for idx in range(len(tokens) - 1):
+            t1, t2 = tokens[idx], tokens[idx + 1]
+            if re.match(r"^[a-zA-Z_]\w*$", t1) and re.match(r"^[a-zA-Z_]\w*$", t2):
+                if t2 in STARTERS and t1 not in QUALIFIERS:
+                    return False, f"Syntax error at statement boundary: '{t1} {t2}' missing delimiter."
+        ok, err = brackets(text)
+        if not ok and err and "Unmatched" in err:
+            return False, f"Rogue closing bracket: {err}"
+    return True, None
 
 
 def parse(args, fallback=None):
@@ -704,39 +761,9 @@ def execute(disk, info, args, default_lang="c", target_size=None, needed=None, f
             return f"Chain {label} is VALID for {lang}. Complete file 100%."
         return f"Chain {label} is INVALID for {lang}. Error: {err}"
 
-    # Validate partial stream
-    if kind in ("zip", "docx", "xlsx", "pptx"):
-        ok, err = zip_ok(payload, complete=False)
-        if not ok:
-            return f"Chain {label} is INVALID for {lang}. {err}"
-
-    if kind == "png":
-        ok, err = png(payload, complete=False)
-        if not ok:
-            return f"Chain {label} is INVALID for {lang}. {err}"
-
-    if kind in ("jpg", "jpeg") and len(payload) > 512:
-        ok, err = jpg(payload, complete=False)
-        if not ok:
-            return f"Chain {label} is INVALID for {lang}. {err}"
-
-    if kind in CODE_LANGS:
-        text = payload.decode("utf-8", errors="ignore")
-        if kind == "c" and re.search(r"\b(class\s+\w+|namespace\s+\w+|<iostream>|<vector>|std::)\b", text):
-            return f"Chain {label} is INVALID for {lang}. C++ syntax detected in C source."
-
-        # Check statement boundaries
-        clean = re.sub(r"//.*|/\*.*?\*/", " ", text, flags=re.DOTALL)
-        clean = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', " ", clean)
-        tokens = re.findall(r"[a-zA-Z_]\w*|[^\s\w]", clean)
-        for idx in range(len(tokens) - 1):
-            t1, t2 = tokens[idx], tokens[idx + 1]
-            if re.match(r"^[a-zA-Z_]\w*$", t1) and re.match(r"^[a-zA-Z_]\w*$", t2):
-                if t2 in STARTERS and t1 not in QUALIFIERS:
-                    return f"Chain {label} is INVALID for {lang}. Syntax error at statement boundary: '{t1} {t2}' missing delimiter."
-
-        ok, err = brackets(text)
-        if not ok and err and "Unmatched" in err:
-            return f"Chain {label} is INVALID for {lang}. Rogue closing bracket: {err}"
+    # Validate partial stream via shared helper
+    ok, err = partial(payload, kind)
+    if not ok:
+        return f"Chain {label} is INVALID for {lang}. {err}"
 
     return f"Chain {label} is VALID for {lang}. Structural continuity verified."
