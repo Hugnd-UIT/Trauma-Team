@@ -1,6 +1,9 @@
 import math
+import importlib
 
 BINARY = {"png", "jpg", "jpeg", "zip", "docx", "xlsx", "pptx", "pdf", "ole", "doc", "xls", "ppt", "bin"}
+ZIP_LANGS = {"zip", "docx", "xlsx", "pptx"}
+validator = importlib.import_module("tools.file-valid")
 
 
 def entropy(raw):
@@ -106,22 +109,25 @@ def candidates(disk, cur, data_lba, spc, bps, radius=50, limit=8, exclude=None, 
 def search(disk, data_lba, spc, bps, cluster=None, radius=50, limit=8, pattern=None, exclude=None, lang="code"):
     # Search pattern first
     out = []
+    seen = set(exclude or [])
     if pattern:
-        for off in find(disk, pattern, limit=limit * 2):
+        hits = []
+        for off in find(disk, pattern, limit=max(64, limit * 8)):
             sec = off // bps
             if sec >= data_lba:
                 cid = 2 + (sec - data_lba) // spc
-                if exclude and cid in exclude:
+                if cid in seen or any(h["cluster"] == cid for h in hits):
                     continue
-                out.append({"cluster": cid, "offset": off, "preview": str(pattern)})
-                if len(out) >= limit:
-                    break
+                hits.append({"cluster": cid, "offset": off, "preview": str(pattern)})
+        if cluster is not None:
+            hits.sort(key=lambda h: abs(h["cluster"] - cluster))
+        out = hits[:limit]
     if not out and cluster is not None:
-        return candidates(disk, cluster, data_lba, spc, bps, radius=radius, limit=limit, exclude=exclude, lang=lang)
+        return candidates(disk, cluster, data_lba, spc, bps, radius=radius, limit=limit, exclude=seen, lang=lang)
     return out
 
 
-def execute(disk, info, args, chain=None, lang="code"):
+def execute(disk, info, args, chain=None, lang="code", exclude=None):
     # Resolve search arguments
     cid = args.get("cluster")
     if cid is None:
@@ -129,15 +135,41 @@ def execute(disk, info, args, chain=None, lang="code"):
     radius = args.get("radius", 50)
     limit = args.get("limit", 8)
     pattern = args.get("pattern")
-    slang = args.get("lang") or lang
+    slang = (args.get("lang") or lang).lower().lstrip(".")
+    blocked = set(chain or []) | set(exclude or [])
 
+    fetch = max(limit, 24) if (chain and not pattern and slang in ZIP_LANGS) else limit
     cands = search(
         disk, info["data_lba"], info["spc"], info["bps"],
-        cluster=cid, radius=radius, limit=limit,
-        pattern=pattern, exclude=chain, lang=slang
+        cluster=cid, radius=radius, limit=fetch,
+        pattern=pattern, exclude=blocked, lang=slang
     )
     if not cands:
         return f"No candidate clusters found within radius {radius} around cluster {cid}."
+
+    # Pre-rank small ZIP/OOXML continuations with partial stream check
+    if chain and not pattern and slang in ZIP_LANGS:
+        csize = info["spc"] * info["bps"]
+        if len(chain) * csize <= 512 * 1024:
+            prefix = b"".join(disk.cluster(c, info["data_lba"], info["spc"], info["bps"]) for c in chain)
+            good, bad = [], []
+            for c in cands:
+                raw = disk.cluster(c["cluster"], info["data_lba"], info["spc"], info["bps"])
+                body = raw.rstrip(b"\x00")
+                has_bin = any(b > 126 or (b < 32 and b not in (9, 10, 13)) for b in body)
+                has_sig = any(sig in raw for sig in (b"PK\x03\x04", b"PK\x01\x02", b"PK\x05\x06"))
+                if not has_bin and not has_sig:
+                    bad.append(c)
+                    continue
+                ok, _ = validator.zip_ok(prefix + raw, complete=False)
+                if ok:
+                    c["preview"] = c.get("preview", "") + " [stream OK]"
+                    good.append(c)
+                else:
+                    bad.append(c)
+            cands = (good + bad)[:limit]
+        else:
+            cands = cands[:limit]
 
     # Format candidate report
     lines = []

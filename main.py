@@ -18,6 +18,7 @@ detector = importlib.import_module("src.detect")
 builder = importlib.import_module("src.build")
 parser = importlib.import_module("src.parse")
 router = importlib.import_module("file-systems.router")
+fat_info = importlib.import_module("file-systems.fat.fat-info")
 
 from agent.llm import LLM
 from agent import state, context, prompt
@@ -148,7 +149,7 @@ def decode(resp, chain):
     return thought, tool, args, resp
 
 
-def recover(disk, item, info, bot, log):
+def recover(disk, item, info, bot, log, locked=None):
     # Initialize recovery state
     csize = info["csize"]
     spc = info["spc"]
@@ -159,6 +160,8 @@ def recover(disk, item, info, bot, log):
     start = item["cluster"]
     name = item["name"]
     lang = item.get("lang") or "code"
+    locked = locked or {}
+    rejected = {}
 
     first = disk.cluster(start, data_lba, spc, bps)
     if not first or not any(first):
@@ -167,7 +170,7 @@ def recover(disk, item, info, bot, log):
 
     state.history = []
     chain = [start]
-    user = prompt.USER.format(name=name, lang=lang, size=size, needed=needed, chain=chain, progress=len(chain))
+    user = prompt.USER.format(name=name, lang=lang, size=size, needed=needed, chain=chain, progress=len(chain), rejected="none")
     messages = context.build(user)
 
     step = 0
@@ -211,26 +214,33 @@ def recover(disk, item, info, bot, log):
 
         # Execute selected tool
         if tool in ("hex_search", "search_hex", "search"):
-            obs = searcher.execute(disk, info, args, chain=chain, lang=lang) + alert
+            exclude = set(locked) | rejected.get(chain[-1], set())
+            obs = searcher.execute(disk, info, args, chain=chain, lang=lang, exclude=exclude) + alert
+            if obs.startswith("No candidate clusters found") and len(chain) > 1:
+                obs += f"\nAll candidates exhausted here. Backtrack to {display(chain[:-1])} with file_valid and try another branch."
 
         elif tool in ("disk_read", "read_cluster", "read"):
-            obs = reader.execute(disk, info, args, chain=chain)
             cid = args.get("cluster")
             if not isinstance(cid, int):
                 try:
                     cid = int(cid)
                 except Exception:
                     cid = None
-            if isinstance(cid, int) and cid not in chain:
-                res = validator.execute(disk, info, {"chain": chain + [cid], "lang": lang}, needed=needed)
-                if " is VALID" in res and "INVALID" not in res:
-                    obs += f"\nValidation check: cluster {cid} connects cleanly with chain {display(chain)}. To confirm, call file_valid with chain {display(chain + [cid])}."
-                else:
-                    obs += f"\nValidation warning: cluster {cid} failed syntax verification: {res}"
+            if isinstance(cid, int) and cid in locked and cid != start:
+                obs = f"Cluster {cid} is locked by {locked[cid]}. Skip it."
+            else:
+                obs = reader.execute(disk, info, args, chain=chain)
+                if isinstance(cid, int) and cid not in chain:
+                    res = validator.execute(disk, info, {"chain": chain + [cid], "lang": lang}, needed=needed, locked=locked)
+                    if " is VALID" in res and "INVALID" not in res:
+                        obs += f"\nValidation check: cluster {cid} connects cleanly with chain {display(chain)}. To confirm, call file_valid with chain {display(chain + [cid])}."
+                    else:
+                        rejected.setdefault(chain[-1], set()).add(cid)
+                        obs += f"\nValidation warning: cluster {cid} failed syntax verification: {res}"
 
         elif tool in ("file_valid", "validate_file", "validate"):
             tlang = args.get("lang") or lang
-            obs = validator.execute(disk, info, args, default_lang=tlang, target_size=size, needed=needed, fallback=chain)
+            obs = validator.execute(disk, info, args, default_lang=tlang, target_size=size, needed=needed, fallback=chain, locked=locked)
             if " is VALID" in obs and "INVALID" not in obs:
                 cand = validator.parse(args, fallback=chain)
                 if isinstance(cand, list) and cand and (not chain or cand[0] == chain[0]):
@@ -241,12 +251,19 @@ def recover(disk, item, info, bot, log):
                         log.info(f"Observation: Cluster confirmed, chain updated -> {label}")
                     elif len(cand) < len(chain):
                         prev_len = len(chain)
+                        if cand == chain[:len(cand)]:
+                            rejected.setdefault(cand[-1], set()).add(chain[len(cand)])
                         chain = list(cand)
                         lang = tlang
                         label = f"{display(chain)} total={len(chain)}/{needed}" if len(chain) > 40 else str(chain)
                         log.info(f"Observation: Chain backtracked from {prev_len} clusters to {label}")
                         obs += f"\nBacktrack confirmed: chain restored to {label}. Continue searching from this checkpoint."
             else:
+                cand = validator.parse(args, fallback=chain)
+                if not obs.startswith("Error:") and len(cand) > len(chain) and cand[:len(chain)] == chain:
+                    bad_c = cand[len(chain)]
+                    if bad_c not in locked:
+                        rejected.setdefault(chain[-1], set()).add(bad_c)
                 label = f"{display(chain)} total={len(chain)}/{needed}" if len(chain) > 40 else str(chain)
                 log.info(f"Observation: Cluster rejected or invalid. Current chain remains: {label}")
                 if obs.startswith("Error:"):
@@ -261,18 +278,23 @@ def recover(disk, item, info, bot, log):
         elif tool in ("file_export", "export_file", "export", "save"):
             cand = validator.parse(args, fallback=chain)
             elang = args.get("lang") or lang
-            payload = b"".join(disk.cluster(c, data_lba, spc, bps) for c in cand)[:size]
-            ok, err = validator.validate(payload, elang)
-            if ok and len(cand) == needed:
-                chain = list(cand)
-                lang = elang
-                label = f"{display(chain)} total={len(chain)}/{needed}" if len(chain) > 40 else str(chain)
-                log.info(f"Observation: Chain {label} verified 100% for export.")
-                return payload, chain
-            arg_lbl = f"{display(cand)} total={len(cand)}/{needed}" if len(cand) > 40 else str(cand)
-            cur_lbl = f"{display(chain)} total={len(chain)}/{needed}" if len(chain) > 40 else str(chain)
-            obs = f"Validation failed for export: {err}. Submitted chain {arg_lbl} is invalid. Current valid chain remains {cur_lbl}. Backtrack to remove invalid clusters and continue searching."
-            log.info(f"Observation: {obs}")
+            hit = next((c for c in cand[1:] if c in locked), None)
+            if hit is not None:
+                obs = f"Validation failed for export: cluster {hit} is locked by {locked[hit]}."
+                log.info(f"Observation: {obs}")
+            else:
+                payload = b"".join(disk.cluster(c, data_lba, spc, bps) for c in cand)[:size]
+                ok, err = validator.validate(payload, elang)
+                if ok and len(cand) == needed:
+                    chain = list(cand)
+                    lang = elang
+                    label = f"{display(chain)} total={len(chain)}/{needed}" if len(chain) > 40 else str(chain)
+                    log.info(f"Observation: Chain {label} verified 100% for export.")
+                    return payload, chain
+                arg_lbl = f"{display(cand)} total={len(cand)}/{needed}" if len(cand) > 40 else str(cand)
+                cur_lbl = f"{display(chain)} total={len(chain)}/{needed}" if len(chain) > 40 else str(chain)
+                obs = f"Validation failed for export: {err}. Submitted chain {arg_lbl} is invalid. Current valid chain remains {cur_lbl}. Backtrack to remove invalid clusters and continue searching."
+                log.info(f"Observation: {obs}")
 
         else:
             obs = f"Unknown tool: {tool}. Available tools: hex_search, disk_read, file_valid, file_export."
@@ -285,7 +307,9 @@ def recover(disk, item, info, bot, log):
         log.info(f"Observation: {obs}")
 
         label = f"{display(chain)} total={len(chain)}/{needed} tail={chain[-1]}" if len(chain) > 40 else str(chain)
-        next_user = prompt.USER.format(name=name, lang=lang, size=size, needed=needed, chain=label, progress=len(chain))
+        rej_list = sorted(rejected.get(chain[-1], ()))
+        rej_label = display(rej_list) if rej_list else "none"
+        next_user = prompt.USER.format(name=name, lang=lang, size=size, needed=needed, chain=label, progress=len(chain), rejected=rej_label)
         short_obs = obs if len(obs) < 2500 else obs[:2500] + "\n...[truncated observation]"
         combined = f"{next_user}\n\nObservation from {tool}:\n{short_obs}\n\nObserve the tool result and decide on the next action."
 
@@ -398,6 +422,26 @@ def run(img):
 
             targets = [it for it in items if it.get("deleted") and not it.get("is_dir")]
             deleted_total += len(targets)
+
+            # Build global claimed cluster map and process easiest files first
+            claimed = {}
+            if fs.startswith("FAT"):
+                if fs == "FAT32" and info.get("root", 0) >= 2:
+                    for c in fat_info.chain(disk, info, info["root"]):
+                        claimed.setdefault(c, "/")
+                for it in items:
+                    sc = it.get("cluster", 0)
+                    owner = it.get("path") or it["name"]
+                    if sc < 2:
+                        continue
+                    if not it.get("deleted"):
+                        for c in fat_info.chain(disk, info, sc):
+                            claimed.setdefault(c, owner)
+                    elif not it.get("is_dir"):
+                        claimed.setdefault(sc, owner)
+                csize = info.get("csize", 4096)
+                targets.sort(key=lambda it: (0 if it.get("size", 0) <= csize else 1, it.get("size", 0), it.get("cluster", 0)))
+
             bot = LLM()
             preport = {
                 "index": part["index"],
@@ -414,6 +458,7 @@ def run(img):
             # Recover deleted files
             for item in targets:
                 name = item["name"]
+                owner = item.get("path") or name
                 size = item.get("size", 0)
                 lang = item.get("lang") or "txt"
                 chain = []
@@ -439,8 +484,19 @@ def run(img):
                     chain = [cid]
                     log.info("Method: FAT single cluster")
                 elif fs.startswith("FAT") and size > info["csize"]:
-                    log.info("Method: FAT multi clusters")
-                    payload, chain = recover(disk, item, info, bot, log)
+                    locked = {c: o for c, o in claimed.items() if o != owner and c != item.get("cluster", 0)}
+                    needed = (size + info["csize"] - 1) // info["csize"]
+                    start = item.get("cluster", 0)
+                    fast = list(range(start, start + needed))
+                    if start >= 2 and lang not in ("txt", "") and not any(c in locked for c in fast[1:]):
+                        cand_payload = b"".join(disk.cluster(c, info["data_lba"], info["spc"], info["bps"]) for c in fast)[:size]
+                        ok_fast, _ = validator.validate(cand_payload, lang)
+                        if ok_fast:
+                            payload, chain = cand_payload, fast
+                            log.info("Method: FAT contiguous fast-path")
+                    if not chain:
+                        log.info("Method: FAT multi clusters")
+                        payload, chain = recover(disk, item, info, bot, log, locked=locked)
                     if chain:
                         log.info(f"Final chain: {chain}")
 
@@ -461,6 +517,9 @@ def run(img):
                 res = exporter.save(payload, name, size=size, out_dir=rec_dir, chain=chain)
                 res["partition"] = label
                 res["fs"] = fs
+                for c in chain:
+                    if isinstance(c, int):
+                        claimed[c] = owner
                 state.update(name, "done", chain=chain)
                 preport["recovered_count"] += 1
                 results.append(res)

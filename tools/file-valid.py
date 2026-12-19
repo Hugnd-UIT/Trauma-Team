@@ -228,21 +228,25 @@ def ole(content):
     return True, None
 
 
-def png(content):
+def png(content, complete=True):
     # Verify PNG chunks
     raw = content if isinstance(content, (bytes, bytearray)) else content.encode("utf-8", errors="ignore")
     if len(raw) < 16 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
         return False, "Invalid PNG signature"
-    if b"IEND" not in raw:
+    if complete and b"IEND" not in raw:
         return False, "Missing PNG IEND chunk"
 
     pos = 8
     idat = []
     while pos + 8 <= len(raw):
         length, ctype = struct.unpack(">I4s", raw[pos:pos + 8])
+        if not all(65 <= b <= 90 or 97 <= b <= 122 for b in ctype):
+            return False, f"Invalid PNG chunk type {ctype!r}"
         pos += 8
         if pos + length + 4 > len(raw):
-            return False, f"Truncated PNG chunk data for {ctype}"
+            if complete:
+                return False, f"Truncated PNG chunk data for {ctype}"
+            return True, None
         cdata = raw[pos:pos + length]
         crc = struct.unpack(">I", raw[pos + length:pos + length + 4])[0]
         pos += length + 4
@@ -253,7 +257,7 @@ def png(content):
         elif ctype == b"IEND":
             break
 
-    if idat:
+    if complete and idat:
         try:
             zlib.decompress(b"".join(idat))
         except Exception as e:
@@ -544,7 +548,15 @@ def validate(content, lang):
     kind = lang.lower().lstrip(".")
 
     if kind in ("zip", "docx", "xlsx", "pptx"):
-        return zip_ok(raw, complete=True)
+        ok, err = zip_ok(raw, complete=True)
+        if not ok:
+            return False, err
+        prefix = {"docx": "word/", "xlsx": "xl/", "pptx": "ppt/"}.get(kind)
+        if prefix:
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                if not any(n.startswith(prefix) for n in zf.namelist()):
+                    return False, f"Archive is not a valid {kind.upper()} (missing {prefix})"
+        return True, None
     if kind in ("ole", "doc", "xls", "ppt"):
         return zip_ok(raw, complete=True) if raw.startswith(b"PK\x03\x04") else ole(raw)
     if kind == "png":
@@ -638,7 +650,7 @@ def parse(args, fallback=None):
     return flat
 
 
-def execute(disk, info, args, default_lang="c", target_size=None, needed=None, fallback=None):
+def execute(disk, info, args, default_lang="c", target_size=None, needed=None, fallback=None, locked=None):
     # Enforce schema keys
     if "chain" not in args and "ranges" not in args and "range" not in args:
         bad = [k for k in args if k != "lang"]
@@ -656,6 +668,12 @@ def execute(disk, info, args, default_lang="c", target_size=None, needed=None, f
     bps = info.get("bps", 512)
     label = f"[{chain[0]}..{chain[-1]}] {len(chain)} clusters" if len(chain) > 40 else str(chain)
     is_bin = kind in BINARY_LANGS
+
+    if locked:
+        for c in chain[1:]:
+            if c in locked:
+                owner = locked[c] if isinstance(locked, dict) else "another file"
+                return f"Chain {label} is INVALID for {lang}. Cluster {c} is locked by {owner}."
 
     # Assemble cluster payload
     parts = []
@@ -689,6 +707,11 @@ def execute(disk, info, args, default_lang="c", target_size=None, needed=None, f
     # Validate partial stream
     if kind in ("zip", "docx", "xlsx", "pptx"):
         ok, err = zip_ok(payload, complete=False)
+        if not ok:
+            return f"Chain {label} is INVALID for {lang}. {err}"
+
+    if kind == "png":
+        ok, err = png(payload, complete=False)
         if not ok:
             return f"Chain {label} is INVALID for {lang}. {err}"
 

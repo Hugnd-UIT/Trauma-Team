@@ -64,6 +64,7 @@ TARGET FILE:
 - Needed: {needed} clusters
 - Current chain: {chain}
 - Progress: {progress}/{needed} clusters
+- Rejected here: {rejected}
 
 Observe the current file state and decide on the next action.
 """

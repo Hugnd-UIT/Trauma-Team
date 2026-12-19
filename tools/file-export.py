@@ -13,12 +13,7 @@ def save(data, name, size=None, out_dir="outputs/recovered", chain=None, chain_p
     safe = os.path.basename(name).lstrip("_")
     path = os.path.join(out_dir, safe)
 
-    with open(path, "wb") as f:
-        f.write(payload)
-
-    sha = hashlib.sha256(payload).hexdigest()
-
-    # Update chain manifest
+    # Update chain manifest without overwriting duplicate names
     if chain_path is None:
         parent = os.path.dirname(os.path.normpath(out_dir)) or "outputs"
         chain_path = os.path.join(parent, "chain.json")
@@ -32,6 +27,16 @@ def save(data, name, size=None, out_dir="outputs/recovered", chain=None, chain_p
         except Exception:
             chains = {}
 
+    if os.path.exists(path) or safe in chains:
+        stem, ext = os.path.splitext(safe)
+        tag = chain[0] if chain else 1
+        safe = f"{stem}__c{tag}{ext}"
+        path = os.path.join(out_dir, safe)
+
+    with open(path, "wb") as f:
+        f.write(payload)
+
+    sha = hashlib.sha256(payload).hexdigest()
     chains[safe] = {"chain": chain or [], "size": len(payload), "sha256": sha}
     with open(chain_path, "w", encoding="utf-8") as f:
         json.dump(chains, f, indent=2)

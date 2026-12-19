@@ -16,6 +16,50 @@ def lfn(entry):
     return raw.decode("utf-16le", errors="ignore").split("\x00")[0]
 
 
+def chain(disk, info, start, limit=None):
+    # Follow FAT12/16/32 cluster chain
+    fs = info.get("fs", "")
+    spc = info.get("spc", 8)
+    bps = info.get("bps", 512)
+    res = info.get("res", 1)
+    data_lba = info.get("data_lba", 0)
+    fat_off = res * bps
+    max_c = (disk.size() - data_lba * bps) // (spc * bps) + 2
+    out = []
+    seen = set()
+    cur = start
+    while 2 <= cur < max_c and cur not in seen:
+        seen.add(cur)
+        out.append(cur)
+        if limit and len(out) >= limit:
+            break
+        if fs == "FAT32":
+            off = fat_off + cur * 4
+            if off + 4 > disk.size():
+                break
+            nxt = struct.unpack_from("<I", disk.read(off, 4))[0] & 0x0FFFFFFF
+            eoc = 0x0FFFFFF8
+        elif fs == "FAT16":
+            off = fat_off + cur * 2
+            if off + 2 > disk.size():
+                break
+            nxt = struct.unpack_from("<H", disk.read(off, 2))[0]
+            eoc = 0xFFF8
+        elif fs == "FAT12":
+            off = fat_off + (cur * 3) // 2
+            if off + 2 > disk.size():
+                break
+            val = struct.unpack_from("<H", disk.read(off, 2))[0]
+            nxt = (val >> 4) if (cur & 1) else (val & 0x0FFF)
+            eoc = 0x0FF8
+        else:
+            break
+        if nxt >= eoc or nxt < 2:
+            break
+        cur = nxt
+    return out
+
+
 def scan(disk, info):
     # Read root directory
     files = []
