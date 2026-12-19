@@ -1,3 +1,4 @@
+import io
 import time
 import importlib
 
@@ -178,13 +179,36 @@ def _candidates(disk, info, chain, size, needed, kind, locked, excluded, radius)
     return valid
 
 
-def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, deadline):
+def jpg_smoothness(raw):
+    # Spatial row-to-row L1 continuity (lower = smoother, less splice discontinuity)
+    from PIL import Image
+    im = Image.open(io.BytesIO(raw)).convert("RGB")
+    w, h = im.size
+    if w < 1 or h < 2:
+        return (0.0, 0.0)
+    data = im.tobytes()
+    stride = w * 3
+    diffs = []
+    for y in range(1, h):
+        p0 = (y - 1) * stride
+        p1 = y * stride
+        r = sum(abs(a - b) for a, b in zip(data[p0:p1:3], data[p1:p1 + stride:3]))
+        g = sum(abs(a - b) for a, b in zip(data[p0 + 1:p1:3], data[p1 + 1:p1 + stride:3]))
+        b = sum(abs(a - b) for a, b in zip(data[p0 + 2:p1:3], data[p1 + 2:p1 + stride:3]))
+        diffs.append((r + g + b) / w)
+    return (sum(diffs) / len(diffs), max(diffs))
+
+
+def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, deadline, pick_smooth=False):
     stack = [([start], False)]
     best = [start]
     nodes = 0
     seen_dead = set()
+    had_branch = False
+    solutions = []
+    sol_deadline = deadline
 
-    while stack and nodes < max_nodes and time.monotonic() < deadline:
+    while stack and nodes < max_nodes and time.monotonic() < sol_deadline:
         cur, already_extended = stack.pop()
         if use_runs and not already_extended:
             cur = extend_run(disk, info, cur, size, needed, kind, locked)
@@ -194,7 +218,18 @@ def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, dea
         if len(cur) == needed:
             ok, payload, _ = _check_chain(disk, info, cur, size, needed, kind)
             if ok:
-                return payload, cur, "ok"
+                if not pick_smooth or not had_branch:
+                    return payload, cur, "ok"
+                try:
+                    score = jpg_smoothness(payload)
+                except Exception:
+                    score = (float("inf"), float("inf"))
+                solutions.append((score, payload, list(cur)))
+                if len(solutions) == 1:
+                    # Bound extra time spent disambiguating ambiguous valid JPEGs
+                    sol_deadline = min(deadline, time.monotonic() + 10.0)
+                if len(solutions) >= 8:
+                    break
             continue
 
         key = tuple(cur)
@@ -210,10 +245,16 @@ def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, dea
         if not cands:
             seen_dead.add(key)
             continue
+        if len(cands) > 1:
+            had_branch = True
 
         for cid in reversed(cands):
             stack.append((cur + [cid], False))
 
+    if solutions:
+        solutions.sort(key=lambda s: s[0])
+        _, payload, chain = solutions[0]
+        return payload, chain, "ok"
     return b"", best, "incomplete"
 
 
@@ -237,14 +278,24 @@ def solve(disk, info, item, locked=None, max_nodes=250, max_seconds=25.0):
         return b"", extend_run(disk, info, [start], size, needed, kind, locked), "unsupported"
 
     deadline = time.monotonic() + max_seconds
+    is_jpg = kind in JPG_LANGS
+
+    # For small JPEGs, skip greedy run-extending so interleaved identical-encoder images
+    # can be ranked cleanly by spatial row-smoothness across alternative valid chains
+    if is_jpg and needed <= 32:
+        payload, best, status = _dfs(disk, info, start, size, needed, kind, locked, False, max_nodes * 2, deadline, pick_smooth=True)
+        if status == "ok":
+            return payload, best, status
+        return b"", best, "incomplete"
+
     # Pass 1: run-extending DFS (handles huge multi-run files in O(log run_len) checks)
-    payload, best, status = _dfs(disk, info, start, size, needed, kind, locked, True, max_nodes, deadline)
+    payload, best, status = _dfs(disk, info, start, size, needed, kind, locked, True, max_nodes, deadline, pick_smooth=is_jpg)
     if status == "ok":
         return payload, best, status
 
     # Pass 2: pure single-cluster DFS fallback for tightly interleaved small streams
     if needed <= 64 and time.monotonic() < deadline:
-        payload2, best2, status2 = _dfs(disk, info, start, size, needed, kind, locked, False, max_nodes * 2, deadline)
+        payload2, best2, status2 = _dfs(disk, info, start, size, needed, kind, locked, False, max_nodes * 2, deadline, pick_smooth=is_jpg)
         if status2 == "ok":
             return payload2, best2, status2
         if len(best2) > len(best):
