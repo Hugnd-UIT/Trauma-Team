@@ -2,7 +2,6 @@ import math
 import importlib
 
 BINARY = {"png", "jpg", "jpeg", "zip", "docx", "xlsx", "pptx", "pdf", "ole", "doc", "xls", "ppt", "bin"}
-ZIP_LANGS = {"zip", "docx", "xlsx", "pptx"}
 validator = importlib.import_module("tools.file-valid")
 
 
@@ -138,7 +137,7 @@ def execute(disk, info, args, chain=None, lang="code", exclude=None):
     slang = (args.get("lang") or lang).lower().lstrip(".")
     blocked = set(chain or []) | set(exclude or [])
 
-    fetch = max(limit, 24) if (chain and not pattern and slang in ZIP_LANGS) else limit
+    fetch = max(limit, 24) if (chain and not pattern and slang in validator.ZIP_LANGS) else limit
     cands = search(
         disk, info["data_lba"], info["spc"], info["bps"],
         cluster=cid, radius=radius, limit=fetch,
@@ -147,18 +146,15 @@ def execute(disk, info, args, chain=None, lang="code", exclude=None):
     if not cands:
         return f"No candidate clusters found within radius {radius} around cluster {cid}."
 
-    # Pre-rank small ZIP/OOXML continuations with partial stream check
-    if chain and not pattern and slang in ZIP_LANGS:
+    # Pre-rank small ZIP/OOXML continuations with shared validator helpers
+    if chain and not pattern and slang in validator.ZIP_LANGS:
         csize = info["spc"] * info["bps"]
         if len(chain) * csize <= 512 * 1024:
             prefix = b"".join(disk.cluster(c, info["data_lba"], info["spc"], info["bps"]) for c in chain)
             good, bad = [], []
             for c in cands:
                 raw = disk.cluster(c["cluster"], info["data_lba"], info["spc"], info["bps"])
-                body = raw.rstrip(b"\x00")
-                has_bin = any(b > 126 or (b < 32 and b not in (9, 10, 13)) for b in body)
-                has_sig = any(sig in raw for sig in (b"PK\x03\x04", b"PK\x01\x02", b"PK\x05\x06"))
-                if not has_bin and not has_sig:
+                if not validator.cluster_ok(raw, slang, is_last=False)[0]:
                     bad.append(c)
                     continue
                 ok, _ = validator.zip_ok(prefix + raw, complete=False)

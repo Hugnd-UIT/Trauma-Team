@@ -14,7 +14,6 @@ def scan(disk, info):
     data_lba = info.get("data_lba", 0)
     res = info.get("res", 32)
     root = info.get("root", 2)
-    fat_off = res * bps
 
     limit = (disk.size() - data_lba * bps) // (spc * bps) + 2
     queue = [(root, "/", False)]
@@ -26,18 +25,8 @@ def scan(disk, info):
             continue
         seen.add(start_dir)
 
-        # Follow directory FAT chain
-        chain = []
-        cur = start_dir
-        while 2 <= cur < limit and cur not in chain:
-            chain.append(cur)
-            off = fat_off + cur * 4
-            if off + 4 > disk.size():
-                break
-            nxt = struct.unpack_from("<I", disk.read(off, 4))[0] & 0x0FFFFFFF
-            if nxt >= 0x0FFFFFF8 or nxt < 2:
-                break
-            cur = nxt
+        # Reuse shared FAT chain walker from fat-info
+        chain = fat.chain(disk, info, start_dir)
 
         # Read directory clusters
         raw = b"".join(disk.cluster(c, data_lba, spc, bps) for c in chain)

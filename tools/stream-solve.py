@@ -4,38 +4,8 @@ import importlib
 
 validator = importlib.import_module("tools.file-valid")
 
-ZIP_LANGS = {"zip", "docx", "xlsx", "pptx"}
 JPG_LANGS = {"jpg", "jpeg"}
-STRICT_SOLVE = ZIP_LANGS | JPG_LANGS | {"png", "pdf", "ole", "doc", "xls", "ppt"}
-
-
-def cluster_ok(raw, kind, is_last=False):
-    # Per-cluster structural filter matching file-valid invariants
-    if not raw:
-        return False
-    body = raw.rstrip(b"\x00")
-    if not is_last and len(body) < 64:
-        return False
-
-    if kind in validator.BINARY_LANGS or kind in ("doc", "xls", "ppt"):
-        if not is_last and len(body) < len(raw) - 512:
-            return False
-        if len(body) >= 64:
-            has_bin = any(b > 126 or (b < 32 and b not in (9, 10, 13)) for b in body)
-            has_sig = any(sig in raw for sig in validator.FOREIGN_SIGS)
-            if not has_bin and not has_sig:
-                return False
-        return True
-
-    if kind in ("txt", "") or kind in validator.CODE_LANGS:
-        if not is_last and b"\x00" in raw:
-            return False
-        if any(sig in body for sig in validator.FOREIGN_SIGS):
-            return False
-        if kind in ("txt", ""):
-            if any(b < 32 and b not in (9, 10, 13) for b in body):
-                return False
-    return True
+STRICT_SOLVE = validator.BINARY_LANGS
 
 
 def _read_chain(disk, info, chain, size):
@@ -66,7 +36,7 @@ def _collect_run(disk, info, start_c, max_len, needed, cur_len, kind, locked, us
             break
         raw = disk.cluster(cid, data_lba, spc, bps)
         is_last = (cur_len + len(run) + 1 == needed)
-        if not cluster_ok(raw, kind, is_last=is_last):
+        if not validator.cluster_ok(raw, kind, is_last=is_last)[0]:
             break
         run.append(cid)
         cid += 1
@@ -120,7 +90,7 @@ def _score_candidate(raw, cid, tail, kind, is_last):
     dist = abs(cid - tail)
     forward = 0 if cid > tail else 1
     marker = 1
-    if kind in ZIP_LANGS:
+    if kind in validator.ZIP_LANGS:
         has_eocd = b"PK\x05\x06" in raw
         has_pk = b"PK\x03\x04" in raw or b"PK\x01\x02" in raw
         if is_last:
@@ -136,14 +106,14 @@ def _score_candidate(raw, cid, tail, kind, is_last):
     return (marker, forward, dist)
 
 
-def _candidates(disk, info, chain, size, needed, kind, locked, excluded, radius):
+def _candidates(disk, info, chain, size, needed, kind, locked, radius):
     data_lba = info["data_lba"]
     spc = info["spc"]
     bps = info["bps"]
     total_c = (disk.size() - data_lba * bps) // (spc * bps) + 2
     tail = chain[-1]
     is_last = (len(chain) + 1 == needed)
-    blocked = set(chain) | set(locked) | set(excluded)
+    blocked = set(chain) | set(locked)
 
     if radius is None:
         order = list(range(tail + 1, total_c)) + list(range(tail - 1, 1, -1))
@@ -156,7 +126,7 @@ def _candidates(disk, info, chain, size, needed, kind, locked, excluded, radius)
         if cid in blocked:
             continue
         raw = disk.cluster(cid, data_lba, spc, bps)
-        if not cluster_ok(raw, kind, is_last=is_last):
+        if not validator.cluster_ok(raw, kind, is_last=is_last)[0]:
             continue
         prelim.append((_score_candidate(raw, cid, tail, kind, is_last), cid, raw))
 
@@ -239,7 +209,7 @@ def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, dea
         nodes += 1
         cands = []
         for rad in (64, 256, None):
-            cands = _candidates(disk, info, cur, size, needed, kind, locked, (), radius=rad)
+            cands = _candidates(disk, info, cur, size, needed, kind, locked, radius=rad)
             if cands:
                 break
         if not cands:
@@ -271,7 +241,7 @@ def solve(disk, info, item, locked=None, max_nodes=250, max_seconds=25.0):
         return b"", [], "skip"
 
     first = disk.cluster(start, info["data_lba"], info["spc"], info["bps"])
-    if not cluster_ok(first, kind, is_last=(needed == 1)):
+    if not validator.cluster_ok(first, kind, is_last=(needed == 1))[0]:
         return b"", [], "skip"
 
     if kind not in STRICT_SOLVE:

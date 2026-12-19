@@ -35,8 +35,36 @@ STARTERS = {
 }
 
 CODE_LANGS = set(KEYWORDS.keys()) | {"py", "json"}
-BINARY_LANGS = {"zip", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "pdf", "ole"}
+ZIP_LANGS = {"zip", "docx", "xlsx", "pptx"}
+BINARY_LANGS = ZIP_LANGS | {"png", "jpg", "jpeg", "pdf", "ole", "doc", "xls", "ppt"}
+BINARY_SIGS = (b"PK\x03\x04", b"PK\x01\x02", b"PK\x05\x06", b"\x89PNG", b"\xFF\xD8", b"%PDF")
 FOREIGN_SIGS = (b"PK\x03\x04", b"\x89PNG\r\n\x1a\n", b"\xFF\xD8\xFF", b"%PDF-", b"\xD0\xCF\x11\xE0")
+
+
+def cluster_ok(raw, lang, is_last=False):
+    # Per-cluster structural sanity check shared across validators and solvers
+    if not raw:
+        return False, "empty"
+    body = raw.rstrip(b"\x00")
+    if not is_last and len(body) < 64:
+        return False, "truncated or zeroed out"
+    kind = (lang or "").lower().lstrip(".")
+    if kind in BINARY_LANGS:
+        if not is_last and len(body) < len(raw) - 512:
+            return False, "has trailing null padding and is not a full cluster"
+        if len(body) >= 64:
+            has_bin = any(b > 126 or (b < 32 and b not in (9, 10, 13)) for b in body)
+            if not has_bin and not any(sig in raw for sig in BINARY_SIGS):
+                return False, "is plain ASCII text, not binary"
+        return True, None
+    if kind in ("txt", "") or kind in CODE_LANGS:
+        if not is_last and b"\x00" in raw:
+            return False, "contains unexpected null bytes"
+        if any(sig in body for sig in FOREIGN_SIGS):
+            return False, "contains foreign binary signature"
+        if kind in ("txt", "") and any(b < 32 and b not in (9, 10, 13) for b in body):
+            return False, "contains binary control bytes"
+    return True, None
 
 
 def brackets(text):
@@ -724,7 +752,6 @@ def execute(disk, info, args, default_lang="c", target_size=None, needed=None, f
     spc = info.get("spc", 1)
     bps = info.get("bps", 512)
     label = f"[{chain[0]}..{chain[-1]}] {len(chain)} clusters" if len(chain) > 40 else str(chain)
-    is_bin = kind in BINARY_LANGS
 
     if locked:
         for c in chain[1:]:
@@ -732,22 +759,14 @@ def execute(disk, info, args, default_lang="c", target_size=None, needed=None, f
                 owner = locked[c] if isinstance(locked, dict) else "another file"
                 return f"Chain {label} is INVALID for {lang}. Cluster {c} is locked by {owner}."
 
-    # Assemble cluster payload
+    # Assemble cluster payload using shared cluster_ok helper
     parts = []
     for i, c in enumerate(chain):
         raw = disk.cluster(c, data_lba, spc, bps)
         is_last = needed is not None and len(chain) == needed and i == len(chain) - 1
-        if not is_last and len(raw.rstrip(b"\x00")) < 64:
-            return f"Chain {label} is INVALID for {lang}. Cluster {c} is truncated or zeroed out."
-        if is_bin:
-            body = raw.rstrip(b"\x00")
-            if not is_last and (needed is None or len(chain) < needed or i < len(chain) - 1):
-                if len(body) < len(raw) - 512:
-                    return f"Chain {label} is INVALID for {lang}. Cluster {c} has trailing null padding and is not a full cluster."
-            if len(body) >= 64:
-                non_ascii = sum(1 for b in body if b > 126 or (b < 32 and b not in (9, 10, 13)))
-                if non_ascii == 0 and not any(sig in raw for sig in (b"PK\x03\x04", b"PK\x01\x02", b"PK\x05\x06", b"\x89PNG", b"\xFF\xD8", b"%PDF")):
-                    return f"Chain {label} is INVALID for {lang}. Cluster {c} is plain ASCII text, not binary."
+        ok_c, reason = cluster_ok(raw, kind, is_last=is_last)
+        if not ok_c:
+            return f"Chain {label} is INVALID for {lang}. Cluster {c} {reason}."
         parts.append(raw)
 
     payload = b"".join(parts)
