@@ -439,12 +439,14 @@ def run(img):
             targets = [it for it in items if it.get("deleted") and not it.get("is_dir")]
             deleted_total += len(targets)
 
-            # Build global claimed cluster map and process easiest files first
+            # Build global claimed cluster map and run joint multi-file solver on FAT
             claimed = {}
+            joint_res = {}
             if fs.startswith("FAT"):
+                active_locked = {}
                 if fs == "FAT32" and info.get("root", 0) >= 2:
                     for c in fat_info.chain(disk, info, info["root"]):
-                        claimed.setdefault(c, "/")
+                        active_locked.setdefault(c, "/")
                 for it in items:
                     sc = it.get("cluster", 0)
                     owner = it.get("path") or it["name"]
@@ -452,11 +454,22 @@ def run(img):
                         continue
                     if not it.get("deleted"):
                         for c in fat_info.chain(disk, info, sc):
-                            claimed.setdefault(c, owner)
-                    elif not it.get("is_dir"):
+                            active_locked.setdefault(c, owner)
+                claimed.update(active_locked)
+                for it in targets:
+                    sc = it.get("cluster", 0)
+                    owner = it.get("path") or it["name"]
+                    if sc >= 2:
                         claimed.setdefault(sc, owner)
                 csize = info.get("csize", 4096)
                 targets.sort(key=lambda it: (0 if it.get("size", 0) <= csize else 1, it.get("size", 0), it.get("cluster", 0)))
+                multi = [it for it in targets if it.get("size", 0) > csize]
+                if multi:
+                    t0 = time.monotonic()
+                    joint_res = solver.joint(disk, info, multi, active_locked)
+                    solved_cnt = sum(1 for _, _, st in joint_res.values() if st in ("ok", "joint"))
+                    if solved_cnt:
+                        log.info(f"[+] Joint conflict-aware solver resolved {solved_cnt}/{len(multi)} fragmented files ({time.monotonic() - t0:.2f}s)")
 
             bot = LLM()
             preport = {
@@ -501,14 +514,14 @@ def run(img):
                     chain = [cid]
                     log.info("Method: FAT single cluster")
                 elif fs.startswith("FAT") and size > info["csize"]:
-                    locked = {c: o for c, o in claimed.items() if o != owner and c != item.get("cluster", 0)}
-                    t0 = time.monotonic()
-                    s_payload, s_chain, s_status = solver.solve(disk, info, item, locked=locked)
-                    if s_status == "ok" and s_payload:
-                        payload, chain = s_payload, s_chain
-                        log.info(f"Method: FAT run-extending solver ({solver.runs(chain)} runs, {time.monotonic() - t0:.2f}s)")
+                    j_payload, j_chain, j_status = joint_res.get(owner, (b"", [], "miss"))
+                    if j_status in ("ok", "joint") and j_payload:
+                        payload, chain = j_payload, j_chain
+                        tag = "FAT joint conflict-aware solver" if j_status == "joint" else "FAT ML-guided solver"
+                        log.info(f"Method: {tag} ({solver.runs(chain)} runs)")
                     else:
-                        seed = s_chain if s_chain and len(s_chain) > 1 else None
+                        locked = {c: o for c, o in claimed.items() if o != owner and c != item.get("cluster", 0)}
+                        seed = j_chain if j_chain and len(j_chain) > 1 else None
                         log.info("Method: FAT multi clusters")
                         payload, chain = recover(disk, item, info, bot, log, locked=locked, seed_chain=seed)
                     if chain:

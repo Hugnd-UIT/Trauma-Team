@@ -254,6 +254,55 @@ class TestTools(unittest.TestCase):
         self.assertEqual(mat.shape, (3, 3))
         self.assertGreater(mat[0, 1], mat[0, 2])
 
+    def test_joint_conflict_aware_solver(self):
+        solver = importlib.import_module("tools.stream-solve")
+        csize = 512
+
+        def pad(text, trailing_null=False):
+            b = text.encode("utf-8")
+            if trailing_null:
+                return b + b"\x00" * (csize - len(b))
+            fill = b"    z = 0\n"
+            while len(b) + len(fill) < csize:
+                b += fill
+            return b + b" " * (csize - len(b) - 1) + b"\n"
+
+        a0 = pad("try:\n    alpha_val = 1\n")
+        contested = pad("except ValueError:\n    alpha_val = 2\n")
+        b0 = pad("try:\n    beta_val = 1\n")
+        a1 = pad("    alpha_val += 1\n")
+        a2 = pad("except Exception:\n    alpha_val = 3\n", trailing_null=True)
+        b2 = pad("    beta_val += 3\n", trailing_null=True)
+
+        img_path = os.path.join(self.temp_dir, "conflict_fat.bin")
+        with open(img_path, "wb") as f:
+            f.write(a0 + contested + b0 + a1 + a2 + b2)
+
+        info = {"data_lba": 0, "spc": 1, "bps": 512, "csize": csize}
+        alpha_item = {"name": "alpha.py", "path": "/alpha.py", "cluster": 2, "size": 1024 + len("except Exception:\n    alpha_val = 3\n"), "lang": "py"}
+        beta_item = {"name": "beta.py", "path": "/beta.py", "cluster": 4, "size": 1024 + len("    beta_val += 3\n"), "lang": "py"}
+
+        with disk_read.Disk(img_path) as disk:
+            a_pay_seq, a_ch_seq, a_st_seq = solver.solve(disk, info, alpha_item, locked={4: "/beta.py"})
+            self.assertEqual(a_st_seq, "ok")
+            seq_locked = {c: "/alpha.py" for c in a_ch_seq}
+            _, _, b_st_seq = solver.solve(disk, info, beta_item, locked=seq_locked)
+
+            jres = solver.joint(disk, info, [alpha_item, beta_item], active_locked={})
+            self.assertIn("/alpha.py", jres)
+            self.assertIn("/beta.py", jres)
+            ap, ac, ast_st = jres["/alpha.py"]
+            bp, bc, bst_st = jres["/beta.py"]
+            self.assertIn(ast_st, ("ok", "joint"))
+            self.assertIn(bst_st, ("ok", "joint"))
+            self.assertTrue(set(ac).isdisjoint(set(bc)))
+            self.assertEqual(ac, [2, 5, 6])
+            self.assertEqual(bc, [4, 3, 7])
+            self.assertEqual(ap, (a0 + a1 + a2)[:alpha_item["size"]])
+            self.assertEqual(bp, (b0 + contested + b2)[:beta_item["size"]])
+            self.assertNotEqual(b_st_seq, "ok")
+            self.assertEqual(ast_st, "joint")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

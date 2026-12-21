@@ -46,12 +46,17 @@ def cluster_ok(raw, lang, is_last=False):
             if not has_bin and not any(sig in raw for sig in BINARY_SIGS):
                 return False, "is plain ASCII text, not binary"
         return True, None
-    if kind in ("txt", "") or kind in CODE_LANGS:
+    if kind in CODE_LANGS:
         if not is_last and b"\x00" in raw:
             return False, "contains unexpected null bytes"
         if any(sig in body for sig in FOREIGN_SIGS):
             return False, "contains foreign binary signature"
-        if kind in ("txt", "") and any(b < 32 and b not in (9, 10, 13) for b in body):
+    elif kind in ("txt", ""):
+        if not is_last and (b"\x00" * 4 in raw or raw.count(b"\x00") > max(8, len(raw) // 64)):
+            return False, "contains unexpected null bytes"
+        if any(sig in body for sig in FOREIGN_SIGS):
+            return False, "contains foreign binary signature"
+        if any(0 < b < 32 and b not in (9, 10, 13) for b in body):
             return False, "contains binary control bytes"
     return True, None
 
@@ -610,12 +615,12 @@ def txt(content, complete=True):
     body = raw.rstrip(b"\x00") if complete else raw
     if not body:
         return (False, "Empty text file") if complete else (True, None)
-    if b"\x00" in body:
+    if b"\x00" * 4 in body or body.count(b"\x00") > max(8, len(body) // 64):
         return False, "Unexpected null byte in text stream"
     for sig in FOREIGN_SIGS:
         if body.startswith(sig) or sig in body:
             return False, f"Foreign binary signature detected in text: {sig!r}"
-    if any(b < 32 and b not in (9, 10, 13) for b in body):
+    if any(0 < b < 32 and b not in (9, 10, 13) for b in body):
         return False, "Binary control byte detected in text"
     try:
         body.decode("utf-8")
