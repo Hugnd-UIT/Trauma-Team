@@ -73,9 +73,19 @@ def scan(disk, info):
     queue = [(rdet, "/", False)]
     seen = set()
     limit = (disk.size() // bps - data_lba) // spc + 2
+    orphans = list(info.get("sdets", [])) if info.get("recovered") == "sdet_geometry" else []
 
     # Walk directory entries
-    while queue:
+    while queue or orphans:
+        if not queue:
+            slba = orphans.pop(0)
+            cid = (slba - data_lba) // spc + 2
+            if 2 <= cid < limit and cid not in seen:
+                seen.add(cid)
+                sub = disk.cluster(cid, data_lba, spc, bps)
+                if sub:
+                    queue.append((sub, f"/sdet_{cid}", True))
+            continue
         raw, parent, parent_del = queue.pop(0)
         parts = []
 

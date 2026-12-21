@@ -243,6 +243,107 @@ class TestFileSystems(unittest.TestCase):
         self.assertIn("bad_cluster", fat_types)
         self.assertIn("size_mismatch", fat_types)
 
+    def test_stage2_wiped_mbr_backup_gpt_vbr_and_sdet_geometry(self):
+        parse_mod = importlib.import_module("src.parse")
+        detect_mod = importlib.import_module("src.detect")
+        router_mod = importlib.import_module("file-systems.router")
+
+        buf = bytearray(256 * 512)
+        vbr = bytearray(512)
+        vbr[0:3] = b"\xEB\x58\x90"
+        vbr[3:11] = b"MSDOS5.0"
+        struct.pack_into("<H", vbr, 0x0B, 512)
+        vbr[0x0D] = 4
+        struct.pack_into("<H", vbr, 0x0E, 32)
+        vbr[0x10] = 2
+        struct.pack_into("<I", vbr, 0x20, 128)
+        struct.pack_into("<I", vbr, 0x24, 16)
+        struct.pack_into("<I", vbr, 0x2C, 2)
+        vbr[0x52:0x5A] = b"FAT32   "
+        vbr[510:512] = b"\x55\xaa"
+        buf[64 * 512:65 * 512] = vbr
+        buf[(64 + 6) * 512:(64 + 7) * 512] = vbr
+
+        wiped_mbr = DummyDisk(bytes(buf), total_size=len(buf))
+        wiped_mbr.partition = lambda base_lba=0: None
+        wiped_mbr.sector = lambda lba, size=512: bytes(buf[lba * size:(lba + 1) * size])
+        rec_parts = parse_mod.scan(wiped_mbr)
+        self.assertEqual(len(rec_parts), 1)
+        self.assertEqual(rec_parts[0]["scheme"], "RECOVERED")
+        self.assertEqual(rec_parts[0]["start_lba"], 64)
+        self.assertEqual(rec_parts[0]["fs"], "FAT32")
+
+        gpt_buf = bytearray(100 * 512)
+        gpt_hdr = bytearray(512)
+        gpt_hdr[:8] = b"EFI PART"
+        struct.pack_into("<Q", gpt_hdr, 0x48, 66)
+        struct.pack_into("<I", gpt_hdr, 0x50, 128)
+        struct.pack_into("<I", gpt_hdr, 0x54, 128)
+        gpt_buf[99 * 512:100 * 512] = gpt_hdr
+        gpt_ent = bytearray(128)
+        gpt_ent[:16] = b"\x02" * 16
+        struct.pack_into("<Q", gpt_ent, 0x20, 34)
+        struct.pack_into("<Q", gpt_ent, 0x28, 65)
+        gpt_buf[66 * 512:66 * 512 + 128] = gpt_ent
+        wiped_gpt = DummyDisk(bytes(gpt_buf), total_size=len(gpt_buf))
+        wiped_gpt.partition = lambda base_lba=0: None
+        wiped_gpt.sector = lambda lba, size=512: bytes(gpt_buf[lba * size:(lba + 1) * size])
+        b_parts = parse_mod.scan(wiped_gpt)
+        self.assertEqual(len(b_parts), 1)
+        self.assertEqual(b_parts[0]["scheme"], "GPT_BACKUP")
+        self.assertEqual(b_parts[0]["start_lba"], 34)
+
+        f32_buf = bytearray(32 * 512)
+        vbr_custom = bytearray(vbr)
+        struct.pack_into("<H", vbr_custom, 0x32, 12)
+        f32_buf[12 * 512:13 * 512] = vbr_custom
+        f32_disk = DummyDisk(bytes(f32_buf), total_size=len(f32_buf))
+        f32_disk.sector = lambda lba, size=512: bytes(f32_buf[lba * size:(lba + 1) * size])
+        f32_info = detect_mod.detect(f32_disk)
+        self.assertEqual(f32_info["fs"], "FAT32")
+        self.assertEqual(f32_info["recovered"], "backup_vbr_12")
+
+        ntfs_buf = bytearray(32 * 512)
+        nvbr = bytearray(512)
+        nvbr[0:3] = b"\xEB\x52\x90"
+        nvbr[3:11] = b"NTFS    "
+        struct.pack_into("<H", nvbr, 0x0B, 512)
+        nvbr[0x0D] = 8
+        struct.pack_into("<Q", nvbr, 0x28, 31)
+        struct.pack_into("<q", nvbr, 0x30, 2)
+        nvbr[510:512] = b"\x55\xaa"
+        ntfs_buf[31 * 512:32 * 512] = nvbr
+        ntfs_disk = DummyDisk(bytes(ntfs_buf), total_size=len(ntfs_buf))
+        ntfs_disk.sector = lambda lba, size=512: bytes(ntfs_buf[lba * size:(lba + 1) * size])
+        ntfs_info = detect_mod.detect(ntfs_disk)
+        self.assertEqual(ntfs_info["fs"], "NTFS")
+        self.assertEqual(ntfs_info["recovered"], "backup_vbr_end")
+
+        sdet_buf = bytearray(200 * 512)
+        for lba, cid, fname in [(100, 5, b"ALPHA   TXT"), (112, 8, b"BETA    TXT")]:
+            sec = bytearray(512)
+            sec[0:11] = b".          "
+            sec[11] = 0x10
+            struct.pack_into("<H", sec, 0x1A, cid)
+            sec[32:43] = b"..         "
+            sec[43] = 0x10
+            sec[64:75] = fname
+            sec[75] = 0x20
+            struct.pack_into("<H", sec, 64 + 0x1A, cid + 1)
+            struct.pack_into("<I", sec, 64 + 0x1C, 128)
+            sdet_buf[lba * 512:(lba + 1) * 512] = sec
+        sdet_disk = DummyDisk(bytes(sdet_buf), total_size=len(sdet_buf))
+        sdet_disk.sector = lambda lba, size=512: bytes(sdet_buf[lba * size:(lba + 1) * size])
+        sdet_disk.cluster = lambda c, dlba, spc=4, bps=512: bytes(sdet_buf[(dlba + (c - 2) * spc) * bps:(dlba + (c - 1) * spc) * bps])
+        sdet_info = detect_mod.detect(sdet_disk)
+        self.assertEqual(sdet_info["recovered"], "sdet_geometry")
+        self.assertEqual(sdet_info["spc"], 4)
+        self.assertEqual(sdet_info["data_lba"], 88)
+        sdet_items = router_mod.scan(sdet_disk, sdet_info)
+        names = {it["name"] for it in sdet_items}
+        self.assertIn("ALPHA.TXT", names)
+        self.assertIn("BETA.TXT", names)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

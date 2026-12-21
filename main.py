@@ -391,7 +391,7 @@ def run(img):
         parts = parser.scan(disk)
         log.info(f"Image: {img}")
         log.info(f"Output directory: {out_root}")
-        if len(parts) > 1 or parts[0].get("scheme") in ("MBR", "GPT"):
+        if len(parts) > 1 or parts[0].get("scheme") in ("MBR", "GPT", "GPT_BACKUP", "RECOVERED"):
             log.info(f"Partition table: {parts[0].get('scheme')} - {len(parts)} partition")
             for i, p in enumerate(parts):
                 prefix = "└──" if i == len(parts) - 1 else "├──"
@@ -406,14 +406,16 @@ def run(img):
         # Process each partition
         for part in parts:
             disk.partition(part["start_lba"])
-            info = detector.detect(disk)
+            info = detector.detect(disk, sectors=part.get("sectors"))
             fs = info.get("fs", "UNKNOWN")
             label = part.get("name") or f"partition {part['index']}"
 
-            if len(parts) > 1 or part.get("scheme") in ("MBR", "GPT"):
+            if len(parts) > 1 or part.get("scheme") in ("MBR", "GPT", "GPT_BACKUP", "RECOVERED"):
                 log.info(f"=== Processing {label} [{fs}] at LBA {part['start_lba']} ===")
             else:
                 log.info(f"File system: {fs}")
+            if info.get("recovered"):
+                log.info(f"[+] Volume metadata recovered via {info['recovered']}")
 
             state.init(image=img, fs=fs)
             items = router.scan(disk, info)
@@ -543,5 +545,7 @@ def run(img):
 
 
 if __name__ == "__main__":
-    target = sys.argv[1] if len(sys.argv) > 1 else r"G:\My Drive\NT212\assign\FAT.img"
-    run(target)
+    if len(sys.argv) < 2:
+        print("Usage: python main.py <disk_image>")
+        sys.exit(1)
+    run(sys.argv[1])

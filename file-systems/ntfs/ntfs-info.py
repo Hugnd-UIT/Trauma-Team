@@ -106,6 +106,7 @@ def record(rec, idx=0):
 
 def carve(disk, info=None, chunk=1048576, limit=2000):
     # Carve orphaned records
+    rsize = (info or {}).get("rec_size", 1024)
     total = disk.size()
     files = []
     seen = set()
@@ -113,18 +114,18 @@ def carve(disk, info=None, chunk=1048576, limit=2000):
     rid = 10000
 
     while pos < total and len(files) < limit:
-        buf = disk.read(pos, chunk + 1024)
-        if not buf or len(buf) < 1024:
+        buf = disk.read(pos, chunk + rsize)
+        if not buf or len(buf) < rsize:
             break
 
         idx = 0
         while True:
             idx = buf.find(b"FILE", idx)
-            if idx == -1 or idx + 1024 > len(buf):
+            if idx == -1 or idx + rsize > len(buf):
                 break
             off = pos + idx
             if off % 512 == 0:
-                item = record(buf[idx:idx + 1024], rid)
+                item = record(buf[idx:idx + rsize], rid)
                 if item and item["name"] not in seen:
                     seen.add(item["name"])
                     item["offset"] = off
@@ -144,45 +145,45 @@ def scan(disk, info, limit=None):
     mft_lba = info.get("mft_lba", 0)
     bps = info.get("bps", 512)
     spc = info.get("spc", 8)
+    rsize = info.get("rec_size", 1024)
     csize = spc * bps
     mft_off = mft_lba * bps
-
-    if limit is None:
-        limit = max(0, (disk.size() - mft_off) // 1024)
 
     nodes = {}
     empty = 0
 
     # Follow fragmented MFT runs
     mft_runs = []
-    if mft_off + 1024 <= disk.size():
-        rec0 = record(disk.read(mft_off, 1024), 0)
+    if mft_off + rsize <= disk.size():
+        rec0 = record(disk.read(mft_off, rsize), 0)
         if rec0 and rec0["runs"]:
             mft_runs = rec0["runs"]
 
     if mft_runs:
+        max_recs = limit if limit is not None else sum(rlen * csize for rlen, _ in mft_runs) // rsize
         idx = 0
         for rlen, lcn in mft_runs:
             run_bytes = rlen * csize
             run_off = lcn * csize
-            for off in range(0, run_bytes, 1024):
-                if idx >= limit or run_off + off + 1024 > disk.size():
+            for off in range(0, run_bytes, rsize):
+                if idx >= max_recs or run_off + off + rsize > disk.size():
                     break
-                rec = disk.read(run_off + off, 1024)
+                rec = disk.read(run_off + off, rsize)
                 item = record(rec, idx)
                 if item:
                     nodes[idx] = item
                     files.append(item)
                 idx += 1
-            if idx >= limit:
+            if idx >= max_recs:
                 break
-    elif mft_off < disk.size() and limit > 0:
-        for idx in range(limit):
-            off = mft_off + idx * 1024
+    elif mft_off < disk.size():
+        max_recs = limit if limit is not None else max(0, (disk.size() - mft_off) // rsize)
+        for idx in range(max_recs):
+            off = mft_off + idx * rsize
             if off >= disk.size():
                 break
-            rec = disk.read(off, 1024)
-            if len(rec) < 1024 or rec[:4] != b"FILE":
+            rec = disk.read(off, rsize)
+            if len(rec) < rsize or rec[:4] != b"FILE":
                 empty += 1
                 if empty > 512:
                     break
@@ -198,11 +199,11 @@ def scan(disk, info, limit=None):
         mirr_off = info["mftmirr_lba"] * bps
         if mirr_off < disk.size():
             for idx in range(32):
-                off = mirr_off + idx * 1024
+                off = mirr_off + idx * rsize
                 if off >= disk.size():
                     break
-                rec = disk.read(off, 1024)
-                if len(rec) < 1024 or rec[:4] != b"FILE":
+                rec = disk.read(off, rsize)
+                if len(rec) < rsize or rec[:4] != b"FILE":
                     continue
                 item = record(rec, idx)
                 if item:

@@ -42,9 +42,9 @@ def mbr(raw):
     return parts
 
 
-def gpt(disk):
-    # Parse GPT header
-    head = disk.read(512, 512)
+def gpt(disk, lba=1, scheme="GPT"):
+    # Parse primary or backup GPT header
+    head = disk.read(lba * 512, 512)
     if len(head) < 512 or head[:8] != b"EFI PART":
         return []
     part_lba = struct.unpack_from("<Q", head, 0x48)[0]
@@ -74,7 +74,7 @@ def gpt(disk):
             "type_guid": guid.hex(),
             "start_lba": start_lba,
             "sectors": end_lba - start_lba + 1,
-            "scheme": "GPT"
+            "scheme": scheme
         })
         idx += 1
     return parts
@@ -84,8 +84,9 @@ def scan(disk):
     # Probe partition schemes
     disk.partition(0)
     sec0 = disk.sector(0)
+    total_sec = disk.size() // 512
 
-    parts = gpt(disk)
+    parts = gpt(disk, lba=1, scheme="GPT")
     if parts:
         for p in parts:
             sec = disk.read(p["start_lba"] * 512, 512)
@@ -102,13 +103,77 @@ def scan(disk):
             p["fs"] = fs
         return parts
 
-    # Fallback raw volume
+    # Check raw volume at LBA 0
     fs = detect.parse(sec0).get("fs", "UNKNOWN")
+    if fs != "UNKNOWN":
+        return [{
+            "index": 1,
+            "name": "Volume 1",
+            "start_lba": 0,
+            "sectors": total_sec,
+            "fs": fs,
+            "scheme": "RAW"
+        }]
+
+    # Fallback backup GPT header at end of disk
+    if total_sec > 34:
+        parts = gpt(disk, lba=total_sec - 1, scheme="GPT_BACKUP")
+        if parts:
+            for p in parts:
+                sec = disk.read(p["start_lba"] * 512, 512)
+                p["fs"] = detect.parse(sec).get("fs", "UNKNOWN")
+            return parts
+
+    # Fallback sliding-window VBR scan for wiped MBR
+    found = []
+    skip_until = 0
+    chunk = 1048576
+    pos = 512
+    scan_bytes = disk.size()
+    while pos < scan_bytes:
+        if skip_until * 512 > pos:
+            pos = skip_until * 512
+            continue
+        buf = disk.read(pos, min(chunk, scan_bytes - pos))
+        if not buf or len(buf) < 512:
+            break
+        for off in range(0, len(buf) - 511, 512):
+            lba = (pos + off) // 512
+            if lba < skip_until:
+                continue
+            sec = buf[off:off + 512]
+            if sec[510:512] != b"\x55\xaa" or sec[0] not in (0xEB, 0xE9):
+                continue
+            info = detect.parse(sec)
+            pfs = info.get("fs", "UNKNOWN")
+            if pfs == "UNKNOWN":
+                continue
+            if pfs.startswith("FAT") and (info.get("fats", 0) not in (1, 2) or info.get("spf", 0) == 0 or info.get("res", 0) == 0):
+                continue
+            if pfs == "NTFS" and info.get("mft_cluster", 0) <= 0:
+                continue
+            psecs = info.get("sectors", 0)
+            if psecs <= 0 or lba + psecs > total_sec + 1:
+                continue
+            found.append({
+                "index": len(found) + 1,
+                "name": f"Partition {len(found) + 1}",
+                "start_lba": lba,
+                "sectors": psecs,
+                "fs": pfs,
+                "scheme": "RECOVERED"
+            })
+            skip_until = lba + psecs
+        pos += chunk
+
+    if found:
+        return found
+
     return [{
         "index": 1,
         "name": "Volume 1",
         "start_lba": 0,
-        "sectors": disk.size() // 512,
-        "fs": fs,
+        "sectors": total_sec,
+        "fs": "UNKNOWN",
         "scheme": "RAW"
     }]
