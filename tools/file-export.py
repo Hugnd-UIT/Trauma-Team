@@ -13,7 +13,7 @@ def save(data, name, size=None, out_dir="outputs/recovered", chain=None, chain_p
     safe = os.path.basename(name).lstrip("_")
     path = os.path.join(out_dir, safe)
 
-    # Update chain manifest without overwriting duplicate names
+    # Update chain manifest
     if chain_path is None:
         parent = os.path.dirname(os.path.normpath(out_dir)) or "outputs"
         chain_path = os.path.join(parent, "chain.json")

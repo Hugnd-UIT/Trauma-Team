@@ -28,11 +28,12 @@ _CACHE = {"path": None, "clf": None}
 
 
 def _stats(raw):
-    # Compute histogram, entropy, printable and null ratios
+    # Byte distribution stats
     arr = np.frombuffer(raw, dtype=np.uint8)
     n = len(arr)
     if n == 0:
         return np.zeros(256, dtype=np.float64), 0.0, 0.0, 1.0
+
     cnt = np.bincount(arr, minlength=256).astype(np.float64)
     p = cnt / n
     nz = p[p > 0]
@@ -43,13 +44,14 @@ def _stats(raw):
 
 
 def _dist(pa, pb):
-    # Compute JSD, cosine, chi2, L1 distances
+    # Histogram distances
     m = 0.5 * (pa + pb)
     mask_a = pa > 0
     mask_b = pb > 0
     kl_a = float((pa[mask_a] * np.log2(pa[mask_a] / m[mask_a])).sum()) if mask_a.any() else 0.0
     kl_b = float((pb[mask_b] * np.log2(pb[mask_b] / m[mask_b])).sum()) if mask_b.any() else 0.0
     jsd = min(1.0, max(0.0, 0.5 * (kl_a + kl_b)))
+
     na = float(np.linalg.norm(pa))
     nb = float(np.linalg.norm(pb))
     cos = float(np.dot(pa, pb) / (na * nb)) if (na > 0 and nb > 0) else 0.0
@@ -59,7 +61,7 @@ def _dist(pa, pb):
 
 
 def _ncd(a, b):
-    # Normalized Compression Distance via zlib
+    # Compression distance
     if not a or not b:
         return 1.0
     ca = len(zlib.compress(a, 1))
@@ -69,8 +71,8 @@ def _ncd(a, b):
     return min(1.5, max(0.0, (cab - min(ca, cb)) / hi)) if hi > 0 else 1.0
 
 
-def _ngram_cos(a, b, order=2):
-    # Fast hashed n-byte cosine similarity
+def _ngram(a, b, order=2):
+    # N-gram cosine
     if len(a) < order or len(b) < order:
         return 0.0
     aa = np.frombuffer(a, dtype=np.uint8).astype(np.uint32)
@@ -88,8 +90,8 @@ def _ngram_cos(a, b, order=2):
     return float(np.dot(ha, hb) / (na * nb)) if (na > 0 and nb > 0) else 0.0
 
 
-def _delta_jsd(a, b):
-    # JSD over adjacent byte-delta distributions
+def _delta(a, b):
+    # Byte-delta JSD
     if len(a) < 2 or len(b) < 2:
         return 1.0
     aa = np.frombuffer(a, dtype=np.uint8)
@@ -102,7 +104,7 @@ def _delta_jsd(a, b):
 
 
 def _autocorr(raw):
-    # Lag-1 and lag-2 byte autocorrelation
+    # Byte autocorrelation
     arr = np.frombuffer(raw, dtype=np.uint8).astype(np.float64)
     if len(arr) < 4:
         return 0.0, 0.0
@@ -115,8 +117,8 @@ def _autocorr(raw):
     return c1, c2
 
 
-def _subblock_ent(raw):
-    # Four 1KB subblock entropies (last, first, std)
+def _subblock(raw):
+    # Subblock entropy
     n = len(raw)
     step = max(1, n // 4)
     ents = [_stats(raw[i:i + step])[1] for i in range(0, min(n, step * 4), step)]
@@ -126,7 +128,7 @@ def _subblock_ent(raw):
 
 
 def _lexical(a, b):
-    # Compute token Jaccard and boundary indentation continuity
+    # Lexical continuity
     ta = set(TOKEN_RE.findall(a[-2048:]))
     tb = set(TOKEN_RE.findall(b[:2048]))
     union = len(ta | tb)
@@ -141,7 +143,7 @@ def _lexical(a, b):
 
 
 def features(a, b, lang=""):
-    # Extract 30 pairwise continuity features
+    # Extract 30 features
     kind = (lang or "").lower().lstrip(".")
     is_bin = 1.0 if kind in BINARY else 0.0
 
@@ -150,30 +152,30 @@ def features(a, b, lang=""):
     pb, hb, prb, nrb = _stats(b)
     jsd, cos, chi, l1 = _dist(pa, pb)
 
-    # Compression, n-gram, delta, autocorrelation, subblock trajectory
+    # Structural continuity
     a4, b4 = a[-4096:], b[:4096]
     s_tail512, s_head512 = a[-512:], b[:512]
     ncd = _ncd(a4, b4)
     seam_ncd = _ncd(s_tail512, s_head512)
-    b_cos = _ngram_cos(a4, b4, 2)
-    sb_cos = _ngram_cos(s_tail512, s_head512, 2)
-    t_cos = _ngram_cos(a4, b4, 3)
-    st_cos = _ngram_cos(s_tail512, s_head512, 3)
-    d_jsd = _delta_jsd(a4, b4)
-    sd_jsd = _delta_jsd(s_tail512, s_head512)
+    b_cos = _ngram(a4, b4, 2)
+    sb_cos = _ngram(s_tail512, s_head512, 2)
+    t_cos = _ngram(a4, b4, 3)
+    st_cos = _ngram(s_tail512, s_head512, 3)
+    d_jsd = _delta(a4, b4)
+    sd_jsd = _delta(s_tail512, s_head512)
 
     ac1_a, ac2_a = _autocorr(a4)
     ac1_b, ac2_b = _autocorr(b4)
-    _, a_last_e, a_std = _subblock_ent(a4)
-    b_first_e, _, b_std = _subblock_ent(b4)
+    _, a_last_e, a_std = _subblock(a4)
+    b_first_e, _, b_std = _subblock(b4)
 
-    # 256B seam stats
+    # Seam stats
     tail, head = a[-256:], b[:256]
     pt, ht, _, ntail = _stats(tail)
     ph, hh, _, nhead = _stats(head)
     s_jsd, s_cos, _, _ = _dist(pt, ph)
 
-    # Lexical and structural seam break score
+    # Seam break score
     jacc, idiff = (0.0, 0.5) if is_bin > 0.5 else _lexical(a, b)
     brk = 0.0
     if any(b.startswith(sig) for sig in MAGICS):
@@ -206,7 +208,7 @@ def features(a, b, lang=""):
 
 
 def stat(vec):
-    # Unigram statistical baseline score
+    # Statistical baseline
     s = (
         0.35 * (1.0 - float(vec[6]))
         + 0.25 * float(vec[7])
@@ -217,7 +219,7 @@ def stat(vec):
 
 
 def load(path=MODEL_PATH):
-    # Load cached XGBoost expert bundle
+    # Load cached model
     if _CACHE["path"] == path and _CACHE["clf"] is not None:
         return _CACHE["clf"]
     if not path or not os.path.exists(path):
@@ -233,7 +235,7 @@ def load(path=MODEL_PATH):
 
 
 def predict(model, X):
-    # Predict probabilities using dual text/bin experts or single model
+    # Predict continuity
     if model is None:
         return np.array([stat(v) for v in X], dtype=np.float32)
     if isinstance(model, dict) and "text" in model and "bin" in model:
@@ -249,14 +251,14 @@ def predict(model, X):
 
 
 def score(a, b, lang="", clf=None):
-    # Score single cluster pair
+    # Score cluster pair
     vec = features(a, b, lang).reshape(1, -1)
     model = clf if clf is not None else load()
     return float(predict(model, vec)[0])
 
 
 def matrix(clusters, lang="", clf=None):
-    # Compute N x N pairwise affinity matrix
+    # Pairwise affinity matrix
     n = len(clusters)
     if n == 0:
         return np.zeros((0, 0), dtype=np.float32)
@@ -278,7 +280,7 @@ def matrix(clusters, lang="", clf=None):
 
 
 def rank(tail, cands, lang="", clf=None):
-    # Rank (cid, raw) candidates with explainable features
+    # Rank candidates
     if not cands:
         return []
     X = np.vstack([features(tail, raw, lang) for _, raw in cands])
@@ -299,7 +301,7 @@ def rank(tail, cands, lang="", clf=None):
 
 
 def pairs(split_dir, csize=4096, cap=48, neg_ratio=2, seed=42):
-    # Build labeled cluster pairs strictly within one split
+    # Build labeled pairs
     rng = random.Random(seed)
     by_ext = {}
     all_files = []
@@ -362,7 +364,7 @@ def pairs(split_dir, csize=4096, cap=48, neg_ratio=2, seed=42):
 
 
 def evaluate(probs, y, threshold=0.5):
-    # Summarize binary classification metrics
+    # Classification metrics
     pred = (probs >= threshold).astype(np.int32)
     prec, rec, f1, _ = precision_recall_fscore_support(y, pred, average="binary", zero_division=0)
     cm = confusion_matrix(y, pred)
@@ -379,7 +381,7 @@ def evaluate(probs, y, threshold=0.5):
 
 
 def ranking(models, by_ext, all_files, queries=400, pool_size=20, seed=42):
-    # Compare Top-K retrieval metrics across multiple models on identical queries
+    # Top-K retrieval metrics
     rng = random.Random(seed + 99)
     valid_q = [(e, k) for e in all_files for k in range(len(e["chunks"]) - 1)]
     rng.shuffle(valid_q)

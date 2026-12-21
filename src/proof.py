@@ -9,7 +9,7 @@ scorer = importlib.import_module("tools.hex-score")
 
 
 def digest(path):
-    # Stream-hash file in 1 MB chunks
+    # Stream SHA-256
     h = hashlib.sha256()
     total = 0
     with open(path, "rb") as f:
@@ -22,7 +22,8 @@ def digest(path):
     return h.hexdigest(), total
 
 
-def _disk_ext(disk, rel_off, length):
+def _slice(disk, rel_off, length):
+    # Raw disk slice
     raw = disk.read(rel_off, length)
     abs_off = disk.base_off + rel_off
     return {
@@ -34,12 +35,13 @@ def _disk_ext(disk, rel_off, length):
     }
 
 
-def _resident_extents(disk, info, item, size):
-    # Map NTFS resident $DATA bytes to exact raw disk slices (USA-aware)
+def _resident(disk, info, item, size):
+    # NTFS resident slices
     mft_off = item.get("mft_offset")
     res_off = item.get("resident_offset")
     if mft_off is None or res_off is None or size <= 0:
         return []
+
     rsize = info.get("rec_size", 1024)
     raw_rec = disk.read(mft_off, rsize)
     usa_off, usa_cnt = struct.unpack_from("<HH", raw_rec, 0x04) if len(raw_rec) >= 0x08 else (0, 0)
@@ -53,25 +55,25 @@ def _resident_extents(disk, info, item, size):
                 fixups[soff] = usa_off + i * 2
 
     out = []
-    cur = res_off
-    end = res_off + size
+    cur, end = res_off, res_off + size
     while cur < end:
         hit = next((s for s in sorted(fixups) if cur < s + 2 and end > s), None)
         if hit is None:
-            out.append(_disk_ext(disk, mft_off + cur, end - cur))
+            out.append(_slice(disk, mft_off + cur, end - cur))
             break
         if cur < hit:
-            out.append(_disk_ext(disk, mft_off + cur, hit - cur))
+            out.append(_slice(disk, mft_off + cur, hit - cur))
             cur = hit
         take = min(end, hit + 2) - cur
         delta = cur - hit
-        out.append(_disk_ext(disk, mft_off + fixups[hit] + delta, take))
+        out.append(_slice(disk, mft_off + fixups[hit] + delta, take))
         cur += take
+
     return out
 
 
 def extents(disk, info, item, chain=None, slots=None):
-    # Build exact disk byte-range extents for zero-fabrication proof
+    # Build proof extents
     size = item.get("size", 0)
     if size <= 0:
         return []
@@ -82,10 +84,10 @@ def extents(disk, info, item, chain=None, slots=None):
     csize = info.get("csize", spc * bps)
     data_lba = info.get("data_lba", 0)
 
+    # Partial salvage slots
     if slots is not None:
         out = []
-        i = 0
-        n = len(slots)
+        i, n = 0, len(slots)
         while i < n:
             if slots[i] is None:
                 gap_len = 0
@@ -107,14 +109,14 @@ def extents(disk, info, item, chain=None, slots=None):
                     i += 1
                 rel_off = (data_lba + (start_c - 2) * spc) * bps
                 if run_len > 0:
-                    out.append(_disk_ext(disk, rel_off, run_len))
+                    out.append(_slice(disk, rel_off, run_len))
         return out
 
     if item.get("carved") and item.get("offset") is not None:
-        return [_disk_ext(disk, item["offset"], size)]
+        return [_slice(disk, item["offset"], size)]
 
     if item.get("resident"):
-        return _resident_extents(disk, info, item, size)
+        return _resident(disk, info, item, size)
 
     if fs == "NTFS" and item.get("runs"):
         out = []
@@ -123,7 +125,7 @@ def extents(disk, info, item, chain=None, slots=None):
             if rem <= 0:
                 break
             take = min(rem, rlen * csize)
-            out.append(_disk_ext(disk, lcn * csize, take))
+            out.append(_slice(disk, lcn * csize, take))
             rem -= take
         return out
 
@@ -139,7 +141,7 @@ def extents(disk, info, item, chain=None, slots=None):
                 cnt += 1
             take = min(rem, cnt * csize)
             rel_off = (data_lba + (start_c - 2) * spc) * bps
-            out.append(_disk_ext(disk, rel_off, take))
+            out.append(_slice(disk, rel_off, take))
             rem -= take
             i += cnt
         return out
@@ -148,16 +150,18 @@ def extents(disk, info, item, chain=None, slots=None):
 
 
 def decisions(disk, info, chain, lang, method):
-    # Explainability log for fragmented cluster jumps
+    # Log jump decisions
     if not chain or not info.get("fs", "").startswith("FAT"):
         return []
     ints = [c for c in chain if isinstance(c, int) and c >= 2]
     if len(ints) < 2:
         return []
+
     data_lba = info.get("data_lba", 0)
     spc = info.get("spc", 1)
     bps = info.get("bps", 512)
     out = []
+
     for i in range(len(ints) - 1):
         if ints[i + 1] == ints[i] + 1:
             continue
@@ -175,16 +179,18 @@ def decisions(disk, info, chain, lang, method):
             "bigram": r.get("bigram", 0.0),
             "seam_jsd": r.get("seam_jsd", 0.0),
         })
+
     return out
 
 
 def entry(disk, info, item, res, method, status="complete", chain=None, slots=None, verification=None, out_root=None):
-    # Build single file proof record
+    # Build proof entry
     path = res["path"]
     rel = os.path.relpath(path, out_root).replace("\\", "/") if out_root else path.replace("\\", "/")
     exts = extents(disk, info, item, chain=chain, slots=slots)
     disk_bytes = sum(e["length"] for e in exts if e["type"] == "disk")
     size = res["size"]
+
     rec = {
         "name": os.path.basename(path),
         "source_path": item.get("path") or item["name"],
@@ -203,16 +209,18 @@ def entry(disk, info, item, res, method, status="complete", chain=None, slots=No
     }
     if status == "partial":
         rec["gap_slots"] = res.get("gap_slots", [])
+
     return rec
 
 
 def write(img, entries, out_root):
-    # Write verifiable proof.json certificate
+    # Write proof certificate
     os.makedirs(out_root, exist_ok=True)
     img_sha, img_size = digest(img)
     complete = sum(1 for e in entries if e["status"] == "complete")
     partial = sum(1 for e in entries if e["status"] == "partial")
     path = os.path.join(out_root, "proof.json")
+
     doc = {
         "version": "1.0",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -226,4 +234,5 @@ def write(img, entries, out_root):
     }
     with open(path, "w", encoding="utf-8") as f:
         json.dump(doc, f, indent=2)
+
     return path

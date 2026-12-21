@@ -12,7 +12,6 @@ def scan(disk, info):
     spc = info.get("spc", 8)
     bps = info.get("bps", 512)
     data_lba = info.get("data_lba", 0)
-    res = info.get("res", 32)
     root = info.get("root", 2)
 
     limit = (disk.size() - data_lba * bps) // (spc * bps) + 2
@@ -25,7 +24,7 @@ def scan(disk, info):
             continue
         seen.add(start_dir)
 
-        # Reuse shared FAT chain walker from fat-info
+        # Trace FAT chain
         chain = fat.chain(disk, info, start_dir)
 
         # Read directory clusters

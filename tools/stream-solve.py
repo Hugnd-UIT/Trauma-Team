@@ -9,15 +9,17 @@ JPG_LANGS = {"jpg", "jpeg"}
 STRICT_SOLVE = validator.BINARY_LANGS | validator.CODE_LANGS | {"txt"}
 
 
-def _read_chain(disk, info, chain, size):
+def _read(disk, info, chain, size):
+    # Read cluster chain
     data_lba = info["data_lba"]
     spc = info["spc"]
     bps = info["bps"]
     return b"".join(disk.cluster(c, data_lba, spc, bps) for c in chain)[:size]
 
 
-def _check_chain(disk, info, chain, size, needed, kind):
-    payload = _read_chain(disk, info, chain, size)
+def _check(disk, info, chain, size, needed, kind):
+    # Validate chain state
+    payload = _read(disk, info, chain, size)
     if len(chain) == needed:
         ok, err = validator.validate(payload, kind)
         return ok, payload if ok else b"", err
@@ -25,11 +27,13 @@ def _check_chain(disk, info, chain, size, needed, kind):
     return ok, b"", err
 
 
-def _collect_run(disk, info, start_c, max_len, needed, cur_len, kind, locked, used):
+def _run(disk, info, start_c, max_len, needed, cur_len, kind, locked, used):
+    # Collect contiguous clusters
     data_lba = info["data_lba"]
     spc = info["spc"]
     bps = info["bps"]
     total_c = (disk.size() - data_lba * bps) // (spc * bps) + 2
+
     run = []
     cid = start_c
     while len(run) < max_len and cid < total_c:
@@ -41,53 +45,55 @@ def _collect_run(disk, info, start_c, max_len, needed, cur_len, kind, locked, us
             break
         run.append(cid)
         cid += 1
+
     return run
 
 
-def extend_run(disk, info, chain, size, needed, kind, locked):
-    # Exponential probe + binary search to swallow a contiguous valid run
+def extend(disk, info, chain, size, needed, kind, locked):
+    # Extend contiguous run
     rem = needed - len(chain)
     if rem <= 0:
         return list(chain)
+
     used = set(chain)
-    run = _collect_run(disk, info, chain[-1] + 1, rem, needed, len(chain), kind, locked, used)
+    run = _run(disk, info, chain[-1] + 1, rem, needed, len(chain), kind, locked, used)
     if not run:
         return list(chain)
 
-    ok, _, _ = _check_chain(disk, info, chain + run, size, needed, kind)
+    ok, _, _ = _check(disk, info, chain + run, size, needed, kind)
     if ok:
         return list(chain) + run
-
     if len(run) == 1:
         return list(chain)
 
-    hi = 1
-    lo = 0
+    hi, lo = 1, 0
     while hi < len(run):
-        ok, _, _ = _check_chain(disk, info, chain + run[:hi], size, needed, kind)
+        ok, _, _ = _check(disk, info, chain + run[:hi], size, needed, kind)
         if ok:
             lo = hi
             hi = min(hi * 2, len(run))
         else:
             break
-    left, right = lo + 1, hi - 1
-    best = lo
+
+    left, right, best = lo + 1, hi - 1, lo
     while left <= right:
         mid = (left + right) // 2
-        ok, _, _ = _check_chain(disk, info, chain + run[:mid], size, needed, kind)
+        ok, _, _ = _check(disk, info, chain + run[:mid], size, needed, kind)
         if ok:
             best = mid
             left = mid + 1
         else:
             right = mid - 1
+
     return list(chain) + run[:best]
 
 
-def _score_candidate(raw, cid, tail, kind, is_last):
-    # Structural marker priority (lower = tried first)
+def _priority(raw, cid, tail, kind, is_last):
+    # Structural marker priority
     dist = abs(cid - tail)
     forward = 0 if cid > tail else 1
     marker = 1
+
     if kind in validator.ZIP_LANGS:
         has_eocd = b"PK\x05\x06" in raw
         has_pk = b"PK\x03\x04" in raw or b"PK\x01\x02" in raw
@@ -104,10 +110,12 @@ def _score_candidate(raw, cid, tail, kind, is_last):
     elif kind in validator.CODE_LANGS or kind == "txt":
         has_pad = raw.endswith(b"\x00" * 16)
         marker = (0 if has_pad else 1) if is_last else (2 if has_pad else 0)
+
     return (marker, forward, dist)
 
 
 def _candidates(disk, info, chain, size, needed, kind, locked, radius, with_scores=False):
+    # Rank next candidates
     data_lba = info["data_lba"]
     spc = info["spc"]
     bps = info["bps"]
@@ -131,13 +139,13 @@ def _candidates(disk, info, chain, size, needed, kind, locked, radius, with_scor
         raw = disk.cluster(cid, data_lba, spc, bps)
         if not validator.cluster_ok(raw, kind, is_last=is_last)[0]:
             continue
-        prelim.append((_score_candidate(raw, cid, tail, kind, is_last), cid, raw))
+        prelim.append((_priority(raw, cid, tail, kind, is_last), cid, raw))
         if len(prelim) >= 96:
             break
 
     prelim.sort(key=lambda x: x[0])
 
-    # Re-rank top candidates with Dual-Expert ML continuity score
+    # Score with ML
     top = prelim[:32]
     scores = {}
     if len(top) >= 1:
@@ -146,7 +154,7 @@ def _candidates(disk, info, chain, size, needed, kind, locked, radius, with_scor
         if len(top) > 1:
             top.sort(key=lambda x: (x[0][0], -scores.get(x[1], 0.0), x[0][1], x[0][2]))
 
-    prefix = _read_chain(disk, info, chain, size)
+    prefix = _read(disk, info, chain, size)
     valid = []
     for _, cid, raw in top:
         cand_payload = (prefix + raw)[:size] if is_last else (prefix + raw)
@@ -158,16 +166,18 @@ def _candidates(disk, info, chain, size, needed, kind, locked, radius, with_scor
             valid.append((cid, scores.get(cid, 0.5)) if with_scores else cid)
             if len(valid) >= (8 if len(chain) < 64 else 4):
                 break
+
     return valid
 
 
-def jpg_smoothness(raw):
-    # Spatial row-to-row L1 continuity (lower = smoother)
+def smooth(raw):
+    # JPEG row smoothness
     from PIL import Image
     im = Image.open(io.BytesIO(raw)).convert("RGB")
     w, h = im.size
     if w < 1 or h < 2:
         return (0.0, 0.0)
+
     data = im.tobytes()
     stride = w * 3
     diffs = []
@@ -178,13 +188,15 @@ def jpg_smoothness(raw):
         g = sum(abs(a - b) for a, b in zip(data[p0 + 1:p1:3], data[p1 + 1:p1 + stride:3]))
         b = sum(abs(a - b) for a, b in zip(data[p0 + 2:p1:3], data[p1 + 2:p1 + stride:3]))
         diffs.append((r + g + b) / w)
+
     return (sum(diffs) / len(diffs), max(diffs))
 
 
 def quality(disk, info, chain, kind):
-    # Mean ML continuity score along chain transitions
+    # Mean ML continuity
     if len(chain) < 2:
         return 1.0
+
     data_lba = info["data_lba"]
     spc = info["spc"]
     bps = info["bps"]
@@ -193,15 +205,18 @@ def quality(disk, info, chain, kind):
     idxs = jumps + cont[:8]
     if not idxs:
         return 1.0
+
     vals = []
     for i in idxs:
         win = b"".join(disk.cluster(c, data_lba, spc, bps) for c in chain[max(0, i - 2):i + 1])
         nxt = disk.cluster(chain[i + 1], data_lba, spc, bps)
         vals.append(scorer.score(win, nxt, kind))
+
     return float(sum(vals) / len(vals))
 
 
 def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, deadline, max_sols=1, pick_smooth=False):
+    # DFS chain search
     stack = [([start], False)]
     best = [start]
     nodes = 0
@@ -214,7 +229,7 @@ def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, dea
     while stack and nodes < max_nodes and time.monotonic() < sol_deadline:
         cur, already_extended = stack.pop()
         if use_runs and not already_extended:
-            cur = extend_run(disk, info, cur, size, needed, kind, locked)
+            cur = extend(disk, info, cur, size, needed, kind, locked)
         if len(cur) > len(best):
             best = list(cur)
 
@@ -222,7 +237,7 @@ def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, dea
             tcur = tuple(cur)
             if tcur in seen_sols:
                 continue
-            ok, payload, _ = _check_chain(disk, info, cur, size, needed, kind)
+            ok, payload, _ = _check(disk, info, cur, size, needed, kind)
             if ok:
                 seen_sols.add(tcur)
                 if max_sols == 1 and (not pick_smooth or not had_branch):
@@ -230,7 +245,7 @@ def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, dea
                 q = quality(disk, info, cur, kind)
                 if pick_smooth:
                     try:
-                        sm = jpg_smoothness(payload)
+                        sm = smooth(payload)
                         rank_key = (-sm[0], -sm[1], q)
                     except Exception:
                         rank_key = (-1e9, -1e9, q)
@@ -265,11 +280,12 @@ def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, dea
     if sols:
         sols.sort(key=lambda s: s[0], reverse=True)
         return [(s[1], s[2], s[3]) for s in sols[:max_sols]], best
+
     return [], best
 
 
 def _beam(disk, info, start, size, needed, kind, locked, deadline, max_sols=4, width=8):
-    # ML-guided beam search for code and text files
+    # Beam chain search
     beams = [(0.0, [start])]
     best = [start]
     sols = []
@@ -283,7 +299,7 @@ def _beam(disk, info, start, size, needed, kind, locked, deadline, max_sols=4, w
             if len(ch) == needed:
                 tch = tuple(ch)
                 if tch not in seen_sols:
-                    ok, payload, _ = _check_chain(disk, info, ch, size, needed, kind)
+                    ok, payload, _ = _check(disk, info, ch, size, needed, kind)
                     if ok:
                         seen_sols.add(tch)
                         sols.append((score_acc / max(1, needed - 1), payload, list(ch)))
@@ -294,6 +310,7 @@ def _beam(disk, info, start, size, needed, kind, locked, deadline, max_sols=4, w
                 cands = _candidates(disk, info, ch, size, needed, kind, locked, radius=rad, with_scores=True)
                 if cands:
                     break
+
             for cid, s in cands[:6]:
                 pen = (0.03 if cid != ch[-1] + 1 else 0.0) + (0.02 if cid < ch[-1] else 0.0)
                 nch = ch + [cid]
@@ -309,11 +326,12 @@ def _beam(disk, info, start, size, needed, kind, locked, deadline, max_sols=4, w
     if sols:
         sols.sort(key=lambda s: (round(s[0], 4), -runs(s[2])), reverse=True)
         return sols[:max_sols], best
+
     return [], best
 
 
 def solutions(disk, info, item, locked=None, max_sols=4, max_nodes=250, max_seconds=12.0):
-    # Find top-B valid chains ranked by ML continuity and structural quality
+    # Find top chains
     size = item.get("size", 0)
     csize = info["csize"]
     needed = (size + csize - 1) // csize
@@ -331,14 +349,13 @@ def solutions(disk, info, item, locked=None, max_sols=4, max_nodes=250, max_seco
     deadline = time.monotonic() + max_seconds
     is_jpg = kind in JPG_LANGS
 
-    # Beam search for code and text prevents local DFS traps on weak prefix oracles
-    if kind in validator.CODE_LANGS or kind == "txt":
-        if needed <= 32:
-            sols, best = _beam(disk, info, start, size, needed, kind, locked, deadline, max_sols=max_sols)
-            if sols:
-                return sols, best
+    # Beam search text
+    if (kind in validator.CODE_LANGS or kind == "txt") and needed <= 32:
+        sols, best = _beam(disk, info, start, size, needed, kind, locked, deadline, max_sols=max_sols)
+        if sols:
+            return sols, best
 
-    # Single-cluster branching for small files enables multi-solution disambiguation
+    # Branch small files
     if needed <= 24 and (is_jpg or max_sols > 1):
         sols, best = _dfs(disk, info, start, size, needed, kind, locked, False, max_nodes * 2, deadline, max_sols=max_sols, pick_smooth=is_jpg)
         if sols:
@@ -359,7 +376,7 @@ def solutions(disk, info, item, locked=None, max_sols=4, max_nodes=250, max_seco
 
 
 def solve(disk, info, item, locked=None, max_nodes=250, max_seconds=25.0):
-    # Solve single deleted file via ML-guided solver
+    # Solve single file
     size = item.get("size", 0)
     csize = info["csize"]
     needed = (size + csize - 1) // csize
@@ -375,17 +392,18 @@ def solve(disk, info, item, locked=None, max_nodes=250, max_seconds=25.0):
         return b"", [], "skip"
 
     if kind not in STRICT_SOLVE:
-        return b"", extend_run(disk, info, [start], size, needed, kind, locked), "unsupported"
+        return b"", extend(disk, info, [start], size, needed, kind, locked), "unsupported"
 
     sols, best = solutions(disk, info, item, locked=locked, max_sols=1, max_nodes=max_nodes, max_seconds=max_seconds)
     if sols:
         _, payload, chain = sols[0]
         return payload, chain, "ok"
+
     return b"", best, "incomplete"
 
 
 def joint(disk, info, targets, active_locked, max_sols=4):
-    # Global conflict-aware disjoint-path assignment across deleted files
+    # Resolve cluster conflicts
     base_locked = dict(active_locked or {})
     for it in targets:
         sc = it.get("cluster", 0)
@@ -408,7 +426,7 @@ def joint(disk, info, targets, active_locked, max_sols=4):
     if not cands:
         return {o: (b"", ch, "incomplete") for o, ch in seeds.items()}
 
-    # Order by MRV (fewest valid chains first)
+    # Assign by MRV
     order = sorted(cands.keys(), key=lambda o: (len(cands[o]), -len(cands[o][0][2])))
     best_pick = {}
     best_obj = (-1, -1.0)
@@ -448,11 +466,12 @@ def joint(disk, info, targets, active_locked, max_sols=4):
     for owner, ch in seeds.items():
         if owner not in out:
             out[owner] = (b"", ch, "incomplete")
+
     return out
 
 
-def _tail_anchor(disk, info, start, needed, size, kind, head, locked):
-    # Locate candidate EOF cluster via structural markers, FAT slack, and ML
+def _anchor(disk, info, start, needed, size, kind, head, locked):
+    # Locate tail cluster
     data_lba = info["data_lba"]
     spc = info["spc"]
     bps = info["bps"]
@@ -460,6 +479,7 @@ def _tail_anchor(disk, info, start, needed, size, kind, head, locked):
     total_c = (disk.size() - data_lba * bps) // (spc * bps) + 2
     rem = size % csize
     blocked = set(head) | set(locked)
+
     est_end = (head[-1] + (needed - len(head))) if head else (start + needed - 1)
     est_end = max(2, min(total_c - 1, est_end))
 
@@ -479,6 +499,7 @@ def _tail_anchor(disk, info, start, needed, size, kind, head, locked):
         raw = disk.cluster(cid, data_lba, spc, bps)
         if not validator.cluster_ok(raw, kind, is_last=True)[0]:
             continue
+
         prio = 2
         if kind in validator.ZIP_LANGS and b"PK\x05\x06" in raw:
             prio = 0
@@ -494,6 +515,7 @@ def _tail_anchor(disk, info, start, needed, size, kind, head, locked):
                 prio = 0
             elif any(body):
                 prio = 1
+
         if is_bin and prio != 0:
             continue
         if not head and (prio != 0 or abs(cid - est_end) > 32):
@@ -519,11 +541,12 @@ def _tail_anchor(disk, info, start, needed, size, kind, head, locked):
         return cid
     if head and ml >= 0.45:
         return cid
+
     return None
 
 
 def salvage(disk, info, item, locked=None):
-    # Bidirectional partial-overwrite recovery (head -> gap <- tail)
+    # Bidirectional partial salvage
     size = item.get("size", 0)
     csize = info["csize"]
     needed = (size + csize - 1) // csize
@@ -543,7 +566,7 @@ def salvage(disk, info, item, locked=None):
     bwd_th = 0.50 if kind in (JPG_LANGS | validator.ZIP_LANGS | {"png"}) else (0.30 if is_bin else 0.25)
     start_sigs = (b"\xFF\xD8\xFF", b"\x89PNG\r\n\x1a\n", b"%PDF-", b"\xD0\xCF\x11\xE0")
 
-    # Forward prefix walk until first corrupted or overwritten cluster
+    # Walk forward prefix
     head = []
     first = disk.cluster(start, data_lba, spc, bps)
     if start not in locked and validator.cluster_ok(first, kind, is_last=False)[0]:
@@ -555,7 +578,7 @@ def salvage(disk, info, item, locked=None):
             raw = disk.cluster(nxt, data_lba, spc, bps)
             if not validator.cluster_ok(raw, kind, is_last=False)[0]:
                 break
-            prefix = _read_chain(disk, info, head, size)
+            prefix = _read(disk, info, head, size)
             if not validator.partial(prefix + raw, kind)[0]:
                 break
             if not is_bin:
@@ -564,11 +587,11 @@ def salvage(disk, info, item, locked=None):
                     break
             head.append(nxt)
 
-    # Tail anchor detection and backward suffix walk
+    # Walk backward suffix
     tail = []
     max_tail = needed - len(head) - 1
     if max_tail >= 1:
-        anchor = _tail_anchor(disk, info, start, needed, size, kind, head, locked)
+        anchor = _anchor(disk, info, start, needed, size, kind, head, locked)
         if anchor is not None:
             tail = [anchor]
             while len(tail) < max_tail:
@@ -580,9 +603,8 @@ def salvage(disk, info, item, locked=None):
                     break
                 if is_bin and any(raw.startswith(sig) for sig in start_sigs):
                     break
-                if not is_bin:
-                    if not validator.txt(raw, complete=False)[0]:
-                        break
+                if not is_bin and not validator.txt(raw, complete=False)[0]:
+                    break
                 cur_win = b"".join(disk.cluster(c, data_lba, spc, bps) for c in tail[:3])
                 if scorer.score(raw, cur_win, kind) < bwd_th:
                     break
@@ -591,7 +613,7 @@ def salvage(disk, info, item, locked=None):
     if not head and not tail:
         return None
 
-    # Assemble exact-offset salvage payload without fabricating overwritten bytes
+    # Assemble salvage payload
     gap_cnt = needed - len(head) - len(tail)
     slots = list(head) + [None] * gap_cnt + list(tail)
     gap_slots = [i for i, c in enumerate(slots) if c is None]

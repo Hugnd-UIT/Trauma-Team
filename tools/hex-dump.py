@@ -18,7 +18,7 @@ def dump(vhd="tests/tests.vhd", img="test.img"):
         if start_lba > 0 and sectors > 0:
             total = sectors * 512
             fin.seek(start_lba * 512)
-            print(f"[+] Found Partition 1: Start LBA={start_lba}, Size={total} bytes (~{total / (1024 * 1024):.1f} MB)")
+            print(f"[+] Partition 1: Start LBA={start_lba}, Size={total} bytes, {total / (1024 * 1024):.1f} MB")
         else:
             total = os.path.getsize(vhd) - 512
             fin.seek(0)
@@ -34,7 +34,7 @@ def dump(vhd="tests/tests.vhd", img="test.img"):
                 fout.write(chunk)
                 left -= len(chunk)
 
-    print(f"[+] Successfully exported {img} ({os.path.getsize(img)} bytes)!")
+    print(f"[+] Exported {img} - {os.path.getsize(img)} bytes")
     return True
 
 

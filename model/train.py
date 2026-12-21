@@ -13,7 +13,7 @@ import eval as ev
 
 
 def device():
-    # Probe CUDA availability
+    # Probe CUDA
     try:
         probe = XGBClassifier(n_estimators=1, tree_method="hist", device="cuda")
         probe.fit(np.zeros((4, 2), dtype=np.float32), np.array([0, 1, 0, 1], dtype=np.int32))
@@ -22,8 +22,8 @@ def device():
         return "cpu"
 
 
-def _fit_expert(X_tr, y_tr, X_va, y_va, dev, seed):
-    # Train single specialized XGBoost expert
+def _fit(X_tr, y_tr, X_va, y_va, dev, seed):
+    # Train XGBoost expert
     clf = XGBClassifier(
         n_estimators=1200,
         max_depth=7,
@@ -47,38 +47,47 @@ def _fit_expert(X_tr, y_tr, X_va, y_va, dev, seed):
 
 
 def run(data_root=ev.DATA_ROOT, out_path=ev.MODEL_PATH, seed=42):
-    # Build expanded training pairs and standard validation pairs
+    # Build dataset pairs
     t0 = time.monotonic()
     dev = device()
     print(f"[+] Device: {dev.upper()}", flush=True)
-    print("[+] Building training pairs from data/train (cap=96) ...", flush=True)
+
+    print("[+] Building train pairs...", flush=True)
     X_tr, y_tr, _, _, _, _ = ev.pairs(os.path.join(data_root, "train"), cap=96, seed=seed)
-    print(f"    train: {len(y_tr)} pairs ({int(y_tr.sum())} pos, {int(len(y_tr) - y_tr.sum())} neg)", flush=True)
+    print(f"    train: {len(y_tr)} pairs | pos={int(y_tr.sum())} neg={int(len(y_tr) - y_tr.sum())}", flush=True)
 
-    print("[+] Building validation pairs from data/valid (cap=48) ...", flush=True)
+    print("[+] Building valid pairs...", flush=True)
     X_va, y_va, _, _, _, _ = ev.pairs(os.path.join(data_root, "valid"), cap=48, seed=seed + 1)
-    print(f"    valid: {len(y_va)} pairs ({int(y_va.sum())} pos, {int(len(y_va) - y_va.sum())} neg)", flush=True)
+    print(f"    valid: {len(y_va)} pairs | pos={int(y_va.sum())} neg={int(len(y_va) - y_va.sum())}", flush=True)
 
-    # Train dual specialized experts (text/code vs binary)
+    # Train dual experts
     t_fit = time.monotonic()
     tb_tr, tb_va = X_tr[:, 28] > 0.5, X_va[:, 28] > 0.5
-    print(f"[+] Training Text/Code expert ({int((~tb_tr).sum())} pairs) on {dev.upper()} ...", flush=True)
-    clf_text = _fit_expert(X_tr[~tb_tr], y_tr[~tb_tr], X_va[~tb_va], y_va[~tb_va], dev, seed)
-    print(f"[+] Training Binary expert    ({int(tb_tr.sum())} pairs) on {dev.upper()} ...", flush=True)
-    clf_bin = _fit_expert(X_tr[tb_tr], y_tr[tb_tr], X_va[tb_va], y_va[tb_va], dev, seed)
+
+    print(f"[+] Training text expert | {int((~tb_tr).sum())} pairs on {dev.upper()}", flush=True)
+    clf_text = _fit(X_tr[~tb_tr], y_tr[~tb_tr], X_va[~tb_va], y_va[~tb_va], dev, seed)
+
+    print(f"[+] Training binary expert | {int(tb_tr.sum())} pairs on {dev.upper()}", flush=True)
+    clf_bin = _fit(X_tr[tb_tr], y_tr[tb_tr], X_va[tb_va], y_va[tb_va], dev, seed)
     fit_s = time.monotonic() - t_fit
 
+    # Save model bundle
     bundle = {"text": clf_text, "bin": clf_bin}
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "wb") as f:
         pickle.dump(bundle, f)
 
     size_kb = os.path.getsize(out_path) / 1024
-    print(f"[+] Saved -> {out_path} ({size_kb:.1f} KB, iters=text:{clf_text.best_iteration}/bin:{clf_bin.best_iteration}, fit={fit_s:.2f}s, total={time.monotonic() - t0:.1f}s)", flush=True)
+    print(
+        f"[+] Saved -> {out_path} | {size_kb:.1f} KB | "
+        f"iters={clf_text.best_iteration}/{clf_bin.best_iteration} | "
+        f"fit={fit_s:.2f}s total={time.monotonic() - t0:.1f}s",
+        flush=True
+    )
 
-    for label, m in (("Text/Code", clf_text), ("Binary", clf_bin)):
+    for label, m in (("Text", clf_text), ("Binary", clf_bin)):
         imp = sorted(zip(ev.NAMES, m.feature_importances_), key=lambda x: x[1], reverse=True)
-        print(f"\nTop 6 {label} Feature Importances:", flush=True)
+        print(f"\nTop 6 {label} Features:", flush=True)
         for name, val in imp[:6]:
             print(f"  {name:18s}: {val:.4f}", flush=True)
 

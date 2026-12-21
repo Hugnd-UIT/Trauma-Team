@@ -11,12 +11,13 @@ import eval as ev
 
 
 def run(data_root=ev.DATA_ROOT, model_path=ev.MODEL_PATH, seed=42):
-    # Tune decision threshold on validation split
+    # Load model
     clf = ev.load(model_path)
     if clf is None:
         print(f"[!] Model not found: {model_path}. Run model/train.py first.")
         sys.exit(1)
 
+    # Tune threshold
     vdir = os.path.join(data_root, "valid")
     X_va, y_va, _, _, by_ext, all_files = ev.pairs(vdir, seed=seed + 1)
     probs = ev.predict(clf, X_va)
@@ -27,6 +28,7 @@ def run(data_root=ev.DATA_ROOT, model_path=ev.MODEL_PATH, seed=42):
         if s > best_f1:
             best_f1, best_thr = s, float(round(thr, 3))
 
+    # Evaluate baselines
     models = {
         "ncd": lambda X: np.clip(1.0 - X[:, 10], 0.0, 1.0),
         "unigram": lambda X: np.array([ev.stat(v) for v in X], dtype=np.float32),
@@ -35,15 +37,19 @@ def run(data_root=ev.DATA_ROOT, model_path=ev.MODEL_PATH, seed=42):
     rk = ev.ranking(models, by_ext, all_files, seed=seed + 1)
 
     out = {"samples": int(len(y_va)), "best_threshold": best_thr}
-    print("=== VALIDATION REPORT (data/valid) ===")
-    print(f"Samples: {len(y_va)} | Best XGBoost threshold: {best_thr}")
+    print("=== VALID REPORT ===")
+    print(f"Samples: {len(y_va)} | Threshold: {best_thr}")
+
     for name, fn in models.items():
         thr = best_thr if name == "xgboost" else 0.5
         m = {**ev.evaluate(fn(X_va), y_va, threshold=thr), "ranking": rk[name]}
         out[name] = m
-        print(f"  {name:10s} | Acc={m['accuracy']:.4f} ROC-AUC={m['roc_auc']:.4f} PR-AUC={m['pr_auc']:.4f} "
-              f"F1={m['f1']:.4f} (P={m['precision']:.4f} R={m['recall']:.4f}) | "
-              f"R@1={rk[name]['recall@1']:.4f} R@5={rk[name]['recall@5']:.4f} MRR={rk[name]['mrr']:.4f}")
+        print(
+            f"  {name:10s} | Acc={m['accuracy']:.4f} AUC={m['roc_auc']:.4f} PR={m['pr_auc']:.4f} "
+            f"F1={m['f1']:.4f} P={m['precision']:.4f} R={m['recall']:.4f} | "
+            f"R@1={rk[name]['recall@1']:.4f} R@5={rk[name]['recall@5']:.4f} MRR={rk[name]['mrr']:.4f}"
+        )
+
     return out
 
 

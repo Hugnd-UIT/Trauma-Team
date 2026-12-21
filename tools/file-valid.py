@@ -31,7 +31,7 @@ FOREIGN_SIGS = (b"PK\x03\x04", b"\x89PNG\r\n\x1a\n", b"\xFF\xD8\xFF", b"%PDF-", 
 
 
 def cluster_ok(raw, lang, is_last=False):
-    # Per-cluster structural sanity check shared across validators and solvers
+    # Check cluster sanity
     if not raw:
         return False, "empty"
     body = raw.rstrip(b"\x00")
@@ -91,7 +91,7 @@ def brackets(text):
 
 
 def code(text, lang, complete=True):
-    # Validate source syntax with AST
+    # Validate AST syntax
     if lang == "py":
         if not complete:
             ok, err = brackets(text)
@@ -610,7 +610,7 @@ def pdf(content):
 
 
 def txt(content, complete=True):
-    # Validate plain UTF-8 text without binary artifacts
+    # Validate UTF-8 text
     raw = content if isinstance(content, (bytes, bytearray)) else str(content).encode("utf-8", errors="ignore")
     body = raw.rstrip(b"\x00") if complete else raw
     if not body:
@@ -625,7 +625,7 @@ def txt(content, complete=True):
     try:
         body.decode("utf-8")
     except UnicodeDecodeError as e:
-        # Allow a single split UTF-8 codepoint at the end of a partial stream
+        # Allow split codepoint
         if not complete and e.end == len(body) and len(body) - e.start <= 3:
             return True, None
         return False, f"Invalid UTF-8 byte sequence at offset {e.start}"
@@ -705,7 +705,7 @@ def verify(content, lang):
 
 
 def partial(payload, lang):
-    # Validate an incomplete cluster stream prefix using format rules
+    # Validate partial stream
     kind = (lang or "").lower().lstrip(".")
     if kind in ("zip", "docx", "xlsx", "pptx"):
         return zip_ok(payload, complete=False)
@@ -827,7 +827,7 @@ def execute(disk, info, args, default_lang="c", target_size=None, needed=None, f
                 owner = locked[c] if isinstance(locked, dict) else "another file"
                 return f"Chain {label} is INVALID for {lang}. Cluster {c} is locked by {owner}."
 
-    # Assemble cluster payload using shared cluster_ok helper
+    # Assemble cluster payload
     parts = []
     for i, c in enumerate(chain):
         raw = disk.cluster(c, data_lba, spc, bps)
@@ -848,7 +848,7 @@ def execute(disk, info, args, default_lang="c", target_size=None, needed=None, f
             return f"Chain {label} is VALID for {lang}. Complete file 100%."
         return f"Chain {label} is INVALID for {lang}. Error: {err}"
 
-    # Validate partial stream via shared helper
+    # Validate partial stream
     ok, err = partial(payload, kind)
     if not ok:
         return f"Chain {label} is INVALID for {lang}. {err}"

@@ -119,7 +119,7 @@ def fetch(url, dest):
             done += len(buf)
             if total:
                 pct = done * 100 // total
-                print(f"\r  downloading {done / 1048576:.1f}/{total / 1048576:.1f} MB ({pct}%)", end="", flush=True)
+                print(f"\r  downloading {done / 1048576:.1f}/{total / 1048576:.1f} MB - {pct}%", end="", flush=True)
     if total:
         print(flush=True)
 
@@ -162,7 +162,7 @@ def collect(archive, tag, pool, seen, raw_dir, limit, min_sz, max_sz):
 
 
 def split(pool, out_root, counts=None, seed=42):
-    # Stratified file-level split with optional exact split counts
+    # Stratified file split
     rng = random.Random(seed)
     names = ("train", "valid", "test")
     for s in names:
@@ -175,7 +175,7 @@ def split(pool, out_root, counts=None, seed=42):
     records = []
     hashes = {s: set() for s in names}
 
-    # Build per-class quotas for exact balanced counts
+    # Build class quotas
     kinds = sorted(k for k, v in pool.items() if v)
     plan = {}
     if counts and len(counts) == 3:
@@ -183,7 +183,6 @@ def split(pool, out_root, counts=None, seed=42):
         non_zip = [k for k in kinds if k != "zip"]
         all_k = non_zip + (["zip"] if "zip" in pool else [])
         n_cls = len(all_k)
-        # Allocate valid & test evenly per class, train gets remainder
         base_va, rem_va = divmod(t_va, n_cls)
         base_te, rem_te = divmod(t_te, n_cls)
         base_tot, rem_tot = divmod(t_tr + t_va + t_te, n_cls)
@@ -251,8 +250,8 @@ def split(pool, out_root, counts=None, seed=42):
     return summary, records, plan
 
 
-def fill_zips(summary, records, out_root, limit, min_sz, seed=42, plan=None):
-    # Pack split-isolated deflate ZIPs if under limit
+def pack(summary, records, out_root, limit, min_sz, seed=42, plan=None):
+    # Pack isolated ZIPs
     rng = random.Random(seed + 7)
     if plan and "zip" in plan:
         targets = {"train": plan["zip"][0], "valid": plan["zip"][1], "test": plan["zip"][2]}
@@ -304,7 +303,7 @@ def fill_zips(summary, records, out_root, limit, min_sz, seed=42, plan=None):
 
 
 def run(govdocs=2, gov_start=0, limit=50, counts=None, min_sz=8192, max_sz=5 * 1024 * 1024, seed=42, extra=None, resume=False):
-    # Crawl sources and build splits
+    # Crawl and split
     raw_dir = os.path.join(ROOT, "raw")
     tmp_dir = os.path.join(raw_dir, "_tmp")
     os.makedirs(tmp_dir, exist_ok=True)
@@ -316,7 +315,7 @@ def run(govdocs=2, gov_start=0, limit=50, counts=None, min_sz=8192, max_sz=5 * 1
     pool = {k: [] for k in sorted(set(EXTS.values()))}
     seen = set()
 
-    # Load existing split files when resuming
+    # Load cached splits
     if resume:
         mpath = os.path.join(ROOT, "manifest.json")
         src_map = {}
@@ -396,7 +395,7 @@ def run(govdocs=2, gov_start=0, limit=50, counts=None, min_sz=8192, max_sz=5 * 1
                 pool[kind].append({"sha256": sha, "size": len(blob), "source": "local", "path": dst})
 
     summary, records, plan = split(pool, ROOT, counts=counts, seed=seed)
-    fill_zips(summary, records, ROOT, limit, min_sz, seed=seed, plan=plan)
+    pack(summary, records, ROOT, limit, min_sz, seed=seed, plan=plan)
     if os.path.exists(raw_dir):
         shutil.rmtree(raw_dir)
 
@@ -418,12 +417,12 @@ def run(govdocs=2, gov_start=0, limit=50, counts=None, min_sz=8192, max_sz=5 * 1
     for s in ("train", "valid", "test"):
         st = summary[s]
         print(f"  {s:5s}: {st['files']:4d} files | {st['bytes'] / 1048576:6.1f} MB", flush=True)
-    print("\nPer-extension counts (train / valid / test):", flush=True)
+    print("\nPer-extension counts - train / valid / test:", flush=True)
     for kind in sorted(pool):
         tr = summary["train"]["by_ext"].get(kind, 0)
         va = summary["valid"]["by_ext"].get(kind, 0)
         te = summary["test"]["by_ext"].get(kind, 0)
-        print(f"  {kind:5s}: {tr:3d} / {va:2d} / {te:2d}  (total={tr + va + te})", flush=True)
+        print(f"  {kind:5s}: {tr:3d} / {va:2d} / {te:2d} | total={tr + va + te}", flush=True)
     print(f"  manifest -> {mpath}", flush=True)
 
 

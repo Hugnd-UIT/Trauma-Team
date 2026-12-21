@@ -4,22 +4,22 @@ ev = importlib.import_module("model.eval")
 
 
 def score(a, b, lang=""):
-    # Score single cluster pair
+    # Score cluster pair
     return ev.score(a, b, lang)
 
 
 def rank(tail, cands, lang=""):
-    # Rank candidate (cid, raw) list with explainable scores
+    # Rank candidate clusters
     return ev.rank(tail, cands, lang)
 
 
 def matrix(clusters, lang=""):
-    # Build pairwise N x N affinity matrix
+    # Pairwise affinity matrix
     return ev.matrix(clusters, lang)
 
 
 def execute(disk, info, args, chain=None, lang="code", exclude=None):
-    # Candidate cluster scorer tool for ReAct agent
+    # Score candidate clusters
     cands_in = args.get("candidates") or args.get("clusters") or []
     if not chain or not cands_in:
         return "Error: hex_score requires active chain and candidate cluster list."

@@ -112,14 +112,14 @@ def detect(disk, sectors=None):
             b["recovered"] = f"backup_vbr_{lba}"
             return b
 
-    # Probe NTFS backup VBR near end of volume
+    # Probe NTFS backup VBR
     for lba in range(limit_sec - 1, max(0, limit_sec - 17), -1):
         bend = parse(disk.sector(lba))
         if bend.get("fs") == "NTFS":
             bend["recovered"] = "backup_vbr_end"
             return bend
 
-    # Infer FAT SDET or NTFS MFT geometry in one scan
+    # Infer FS geometry
     scan_bytes = min(total, limit_sec * 512)
     sdets = []
     chunk = 1048576
@@ -178,7 +178,7 @@ def detect(disk, sectors=None):
             (spc, dlba), _ = votes.most_common(1)[0]
             max_cid = max(c for _, c in sdets)
 
-            # Probe RDET start dynamically backward from data_lba
+            # Probe RDET start
             rdet_lba = dlba
             for lba in range(dlba - 1, max(0, dlba - 65), -1):
                 sec = disk.sector(lba)

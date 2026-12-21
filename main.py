@@ -311,7 +311,7 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
         if alert and alert not in obs:
             obs += alert
 
-        # Record turn and slide window
+        # Slide context window
         state.record(step, tool, args, obs[:150])
         log.info(f"Observation: {obs}")
 
@@ -439,7 +439,7 @@ def run(img):
             if issues:
                 log.info(f"[!] FS anomalies detected: {len(issues)}")
                 for iss in issues:
-                    log.info(f"    - [{iss['severity'].upper()}] {iss['type']} ({iss['target']}): {iss['detail']}")
+                    log.info(f"    - [{iss['severity'].upper()}] {iss['type']} {iss['target']}: {iss['detail']}")
 
             visible = [it for it in items if not it["name"].startswith("$")]
             for line in builder.render(builder.tree(visible)):
@@ -448,7 +448,7 @@ def run(img):
             targets = [it for it in items if it.get("deleted") and not it.get("is_dir")]
             deleted_total += len(targets)
 
-            # Build global claimed cluster map and run joint multi-file solver on FAT
+            # Run joint FAT solver
             claimed = {}
             joint_res = {}
             if fs.startswith("FAT"):
@@ -478,7 +478,7 @@ def run(img):
                     joint_res = solver.joint(disk, info, multi, active_locked)
                     solved_cnt = sum(1 for _, _, st in joint_res.values() if st in ("ok", "joint"))
                     if solved_cnt:
-                        log.info(f"[+] Joint conflict-aware solver resolved {solved_cnt}/{len(multi)} fragmented files ({time.monotonic() - t0:.2f}s)")
+                        log.info(f"[+] Joint solver resolved {solved_cnt}/{len(multi)} files - {time.monotonic() - t0:.2f}s")
 
             bot = LLM()
             preport = {
@@ -534,7 +534,7 @@ def run(img):
                         payload, chain = j_payload, j_chain
                         method = "joint" if j_status == "joint" else "solver"
                         tag = "FAT joint conflict-aware solver" if j_status == "joint" else "FAT ML-guided solver"
-                        log.info(f"Method: {tag} ({solver.runs(chain)} runs)")
+                        log.info(f"Method: {tag} - {solver.runs(chain)} runs")
                     else:
                         locked = {c: o for c, o in claimed.items() if o != owner and c != item.get("cluster", 0)}
                         seed = j_chain if j_chain and len(j_chain) > 1 else None
@@ -565,7 +565,7 @@ def run(img):
                     partials.append(res)
                     proofs.append(proof.entry(disk, info, item, res, "salvage", status="partial", slots=salvaged["slots"], out_root=out_root))
                     pct = salvaged["recovery_rate"] * 100.0
-                    log.info(f"[~] PARTIAL SALVAGE: {salvaged['recovered_bytes']}/{size} bytes ({pct:.1f}%), gaps={salvaged['gap_slots']}")
+                    log.info(f"[~] PARTIAL SALVAGE: {salvaged['recovered_bytes']}/{size} bytes - {pct:.1f}% - gaps={salvaged['gap_slots']}")
                     log.info(f"Saved -> {res['path']}")
                     report(img, reports, results, out_root=out_root, partials=partials)
                     continue
@@ -583,7 +583,7 @@ def run(img):
                     report(img, reports, results, out_root=out_root, partials=partials)
                     continue
 
-                log.info(f"[+] Done. Verified: PASSED 100% - {lang} ({meta['oracle']}, confidence={meta['confidence']:.2f})")
+                log.info(f"[+] Done. Verified: PASSED 100% - {lang} - {meta['oracle']} confidence={meta['confidence']:.2f}")
                 res = exporter.save(payload, name, size=size, out_dir=rec_dir, chain=chain)
                 res["partition"] = label
                 res["fs"] = fs
@@ -607,7 +607,7 @@ def run(img):
         log.info("=== MISSION COMPLETE ===")
         log.info(f"[+] Done. Files recovered: {recovered} / {deleted_total}")
         if partials:
-            log.info(f"[~] Partial salvage: {len(partials)} file(s)")
+            log.info(f"[~] Partial salvage: {len(partials)} files")
 
 
 if __name__ == "__main__":

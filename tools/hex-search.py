@@ -147,7 +147,7 @@ def execute(disk, info, args, chain=None, lang="code", exclude=None):
     if not cands:
         return f"No candidate clusters found within radius {radius} around cluster {cid}."
 
-    # Rank candidates with advisory ML continuity scorer
+    # Rank with ML
     if chain and not pattern:
         tail_raw = b"".join(disk.cluster(c, info["data_lba"], info["spc"], info["bps"]) for c in chain[-3:])
         pairs = [(c["cluster"], disk.cluster(c["cluster"], info["data_lba"], info["spc"], info["bps"])) for c in cands]
@@ -159,7 +159,7 @@ def execute(disk, info, args, chain=None, lang="code", exclude=None):
             c["bigram"] = r.get("bigram", 0.0)
         cands.sort(key=lambda c: c["score"], reverse=True)
 
-    # Pre-rank small ZIP/OOXML continuations with shared validator helpers
+    # Pre-rank ZIP streams
     if chain and not pattern and slang in validator.ZIP_LANGS:
         csize = info["spc"] * info["bps"]
         if len(chain) * csize <= 512 * 1024:

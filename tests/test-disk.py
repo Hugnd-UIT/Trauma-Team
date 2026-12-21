@@ -944,6 +944,6 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] in ("build", "--build"):
         paths = build_all()
         for p in paths:
-            print(f"Generated: {p} ({os.path.getsize(p)} bytes)")
+            print(f"Generated: {p} - {os.path.getsize(p)} bytes")
     else:
         unittest.main(verbosity=2)

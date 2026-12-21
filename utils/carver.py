@@ -161,7 +161,7 @@ def pdf(raw, start=0):
     while end < bound and raw[end:end + 1] in (b"\r", b"\n"):
         end += 1
 
-    # Extend linearized or incremental updates
+    # Extend incremental PDFs
     while end < bound:
         peek = end
         while peek < bound and raw[peek:peek + 1] in (b" ", b"\t", b"\r", b"\n"):

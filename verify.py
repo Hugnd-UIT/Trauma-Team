@@ -4,8 +4,8 @@ import json
 import hashlib
 
 
-def sha256_file(path):
-    # Stream-hash file without external dependencies
+def digest(path):
+    # Stream SHA-256
     h = hashlib.sha256()
     total = 0
     with open(path, "rb") as f:
@@ -19,21 +19,22 @@ def sha256_file(path):
 
 
 def verify(img, proof_path):
-    # Independently verify recovered files directly against raw disk bytes
+    # Verify proof certificate
     with open(proof_path, "r", encoding="utf-8") as f:
         doc = json.load(f)
 
     proof_dir = os.path.dirname(os.path.abspath(proof_path))
-    img_sha, img_size = sha256_file(img)
+    img_sha, img_size = digest(img)
     if img_sha != doc.get("image_sha256") or img_size != doc.get("image_size"):
         return False, [{
             "name": os.path.basename(img),
             "proven": False,
-            "reason": f"Disk image mismatch (expected {doc.get('image_sha256', '')[:16]}..., got {img_sha[:16]}...)",
+            "reason": f"Disk image mismatch - expected {doc.get('image_sha256', '')[:16]} got {img_sha[:16]}",
         }]
 
     checks = []
     all_ok = True
+
     with open(img, "rb") as disk:
         for entry in doc.get("files", []):
             name = entry.get("name", "unknown")
@@ -52,7 +53,7 @@ def verify(img, proof_path):
                 checks.append({"name": name, "proven": False, "reason": f"Missing output file: {out_path}"})
                 continue
 
-            file_sha, file_size = sha256_file(out_path)
+            file_sha, file_size = digest(out_path)
             if file_size != expected_size or file_sha != expected_sha:
                 all_ok = False
                 checks.append({"name": name, "proven": False, "reason": "Recovered file tampered or hash mismatch"})
@@ -63,6 +64,7 @@ def verify(img, proof_path):
                 checks.append({"name": name, "proven": False, "reason": "No disk extents declared"})
                 continue
 
+            # Reconstruct from disk
             h = hashlib.sha256()
             recon_len = 0
             disk_bytes = 0
@@ -80,7 +82,7 @@ def verify(img, proof_path):
                 elif etype == "disk":
                     off = ext.get("offset", -1)
                     if off < 0 or off + length > img_size:
-                        err = f"Disk extent out of bounds ({off}..{off + length})"
+                        err = f"Disk extent out of bounds {off}..{off + length}"
                         break
                     disk.seek(off)
                     chunk = disk.read(length)
@@ -130,12 +132,14 @@ def main():
     img, proof_path = sys.argv[1], sys.argv[2]
     ok, checks = verify(img, proof_path)
     proven = sum(1 for c in checks if c["proven"])
+
     for c in checks:
         if c["proven"]:
             tag = "100% disk-backed" if c["status"] == "complete" else f"partial {c['rate']:.1f}% disk-backed, 0 fabricated"
-            print(f"[PROVEN]   {c['name']} ({c['size']} B, {tag}, sha256={c['sha256'][:16]}...)")
+            print(f"[PROVEN]   {c['name']} - {c['size']} B - {tag} - sha256={c['sha256'][:16]}...")
         else:
             print(f"[TAMPERED] {c['name']}: {c['reason']}")
+
     print(f"\nSummary: {proven} / {len(checks)} PROVEN")
     sys.exit(0 if ok else 1)
 

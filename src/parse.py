@@ -43,7 +43,7 @@ def mbr(raw):
 
 
 def gpt(disk, lba=1, scheme="GPT"):
-    # Parse primary or backup GPT header
+    # Parse GPT header
     head = disk.read(lba * 512, 512)
     if len(head) < 512 or head[:8] != b"EFI PART":
         return []
@@ -103,7 +103,7 @@ def scan(disk):
             p["fs"] = fs
         return parts
 
-    # Check raw volume at LBA 0
+    # Check raw volume
     fs = detect.parse(sec0).get("fs", "UNKNOWN")
     if fs != "UNKNOWN":
         return [{
@@ -115,7 +115,7 @@ def scan(disk):
             "scheme": "RAW"
         }]
 
-    # Fallback backup GPT header at end of disk
+    # Fallback backup GPT
     if total_sec > 34:
         parts = gpt(disk, lba=total_sec - 1, scheme="GPT_BACKUP")
         if parts:
@@ -124,7 +124,7 @@ def scan(disk):
                 p["fs"] = detect.parse(sec).get("fs", "UNKNOWN")
             return parts
 
-    # Fallback sliding-window VBR scan for wiped MBR
+    # Scan wiped MBR
     found = []
     skip_until = 0
     chunk = 1048576

@@ -20,7 +20,7 @@ def detect(disk, info, items):
             size = it.get("size", 0)
             runs = it.get("runs") or []
 
-            # Check impossible or mismatched size
+            # Check file size
             if size > total:
                 issues.append({"type": "size_mismatch", "severity": "high", "target": target, "detail": f"Declared size {size} exceeds volume {total}"})
             elif not it.get("is_dir") and not it.get("resident") and runs:
@@ -28,7 +28,7 @@ def detect(disk, info, items):
                 if size > alloc:
                     issues.append({"type": "size_mismatch", "severity": "medium", "target": target, "detail": f"Declared size {size} exceeds allocated runs {alloc}"})
 
-            # Check orphaned parent and directory loops
+            # Check parent loops
             pid = it.get("parent_id", 5)
             if pid != 5:
                 parent = nodes.get(pid)
@@ -46,7 +46,7 @@ def detect(disk, info, items):
                         seen.add(cur)
                         cur = nodes[cur].get("parent_id", 5)
 
-            # Check out-of-bounds and cross-linked clusters
+            # Check run bounds
             for rlen, lcn in runs:
                 if lcn < 0 or (max_c and lcn + rlen > max_c):
                     issues.append({"type": "bad_cluster", "severity": "high", "target": target, "detail": f"Data run LCN {lcn}..{lcn + rlen - 1} out of bounds"})
@@ -80,10 +80,10 @@ def detect(disk, info, items):
             if sc == 0:
                 continue
             if sc < 2 or sc >= max_c:
-                issues.append({"type": "bad_cluster", "severity": "high", "target": target, "detail": f"Start cluster {sc} out of bounds (max {max_c - 1})"})
+                issues.append({"type": "bad_cluster", "severity": "high", "target": target, "detail": f"Start cluster {sc} out of bounds, max {max_c - 1}"})
                 continue
 
-            # Trace FAT chain for cycles, bad clusters, size, and cross-links
+            # Trace FAT chain
             if not it.get("deleted"):
                 seen = set()
                 cur = sc
