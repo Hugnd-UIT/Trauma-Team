@@ -3,6 +3,7 @@ import time
 import importlib
 
 validator = importlib.import_module("tools.file-valid")
+scorer = importlib.import_module("tools.hex-score")
 
 JPG_LANGS = {"jpg", "jpeg"}
 STRICT_SOLVE = validator.BINARY_LANGS
@@ -132,10 +133,17 @@ def _candidates(disk, info, chain, size, needed, kind, locked, radius):
 
     prelim.sort(key=lambda x: x[0])
 
+    # Re-rank top candidates with advisory ML continuity score
+    top = prelim[:32]
+    if len(top) > 1:
+        tail_raw = b"".join(disk.cluster(c, data_lba, spc, bps) for c in chain[-3:])
+        scores = {r["cluster"]: r["score"] for r in scorer.rank(tail_raw, [(cid, raw) for _, cid, raw in top], kind)}
+        top.sort(key=lambda x: (x[0][0], -scores.get(x[1], 0.0), x[0][1], x[0][2]))
+
     # Avoid testing hundreds of unrelated clusters per node; keep top scored matches
     prefix = _read_chain(disk, info, chain, size)
     valid = []
-    for _, cid, raw in prelim[:32]:
+    for _, cid, raw in top:
         cand_payload = (prefix + raw)[:size] if is_last else (prefix + raw)
         if is_last:
             ok, _ = validator.validate(cand_payload, kind)

@@ -109,8 +109,10 @@ def code(text, lang, complete=True):
 
     if lang in LANGS:
         ts_name, pat, label = LANGS[lang]
-        if lang == "c" and re.search(r"\b(class\s+\w+|namespace\s+\w+|<iostream>|<vector>|std::)\b", text):
-            return False, "C++ syntax detected in C source"
+        if lang == "c":
+            stripped = re.sub(r"//.*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'", " ", text, flags=re.DOTALL)
+            if re.search(r"\b(class\s+\w+|namespace\s+\w+|<iostream>|<vector>|std::)\b", stripped):
+                return False, "C++ syntax detected in C source"
 
         # Fast rogue-bracket check
         if not complete:

@@ -3,6 +3,7 @@ import importlib
 
 BINARY = {"png", "jpg", "jpeg", "zip", "docx", "xlsx", "pptx", "pdf", "ole", "doc", "xls", "ppt", "bin"}
 validator = importlib.import_module("tools.file-valid")
+scorer = importlib.import_module("tools.hex-score")
 
 
 def entropy(raw):
@@ -137,7 +138,7 @@ def execute(disk, info, args, chain=None, lang="code", exclude=None):
     slang = (args.get("lang") or lang).lower().lstrip(".")
     blocked = set(chain or []) | set(exclude or [])
 
-    fetch = max(limit, 24) if (chain and not pattern and slang in validator.ZIP_LANGS) else limit
+    fetch = max(limit, 24) if (chain and not pattern) else limit
     cands = search(
         disk, info["data_lba"], info["spc"], info["bps"],
         cluster=cid, radius=radius, limit=fetch,
@@ -145,6 +146,18 @@ def execute(disk, info, args, chain=None, lang="code", exclude=None):
     )
     if not cands:
         return f"No candidate clusters found within radius {radius} around cluster {cid}."
+
+    # Rank candidates with advisory ML continuity scorer
+    if chain and not pattern:
+        tail_raw = b"".join(disk.cluster(c, info["data_lba"], info["spc"], info["bps"]) for c in chain[-3:])
+        pairs = [(c["cluster"], disk.cluster(c["cluster"], info["data_lba"], info["spc"], info["bps"])) for c in cands]
+        ranked = {r["cluster"]: r for r in scorer.rank(tail_raw, pairs, slang)}
+        for c in cands:
+            r = ranked.get(c["cluster"], {})
+            c["score"] = round(r.get("score", 0.0), 3)
+            c["ncd"] = r.get("ncd", 1.0)
+            c["bigram"] = r.get("bigram", 0.0)
+        cands.sort(key=lambda c: c["score"], reverse=True)
 
     # Pre-rank small ZIP/OOXML continuations with shared validator helpers
     if chain and not pattern and slang in validator.ZIP_LANGS:
@@ -166,6 +179,8 @@ def execute(disk, info, args, chain=None, lang="code", exclude=None):
             cands = (good + bad)[:limit]
         else:
             cands = cands[:limit]
+    else:
+        cands = cands[:limit]
 
     # Format candidate report
     lines = []
@@ -176,5 +191,6 @@ def execute(disk, info, args, chain=None, lang="code", exclude=None):
         lines.append(f"Current chain tail from cluster {prev}:\n...{prev_tail}\n")
     lines.append(f"Found {len(cands)} candidate cluster entries:")
     for c in cands:
-        lines.append(f"- Cluster {c['cluster']}: entropy={c.get('entropy', 0.0)} preview='{c.get('preview', '')}'")
+        sc = f" score={c['score']} ncd={c['ncd']} bigram={c['bigram']}" if "score" in c else ""
+        lines.append(f"- Cluster {c['cluster']}: entropy={c.get('entropy', 0.0)}{sc} preview='{c.get('preview', '')}'")
     return "\n".join(lines)

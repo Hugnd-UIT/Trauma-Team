@@ -28,12 +28,16 @@ TOOLS:
    - name: <string>: Recovered file name.
    - size: <integer>: Exact byte length of the deleted file.
 
+6. hex_score: Rank candidate clusters by statistical and ML byte continuity metrics.
+   - candidates: <array of integers>: Candidate cluster IDs to score against current chain tail.
+   - lang: <string>: Target file language like c, py, jpg.
+
 WORKFLOW:
 - Step 1: Inspect deleted file metadata.
-- Step 2: Call hex_search to discover candidate clusters.
-- Step 3: Call disk_read to inspect candidate cluster bytes and evaluate code continuity.
+- Step 2: Call hex_search or hex_score to rank candidate clusters. Treat ML score values strictly as probabilistic hints, never as proof.
+- Step 3: Call disk_read to inspect candidate cluster bytes and evaluate continuity yourself, ignoring or overriding ML hints whenever bytes do not match.
 - Step 4: Call file_read to inspect the current file.
-- Step 5: Call file_valid to test AST and bracket balance across the reconstructed chain.
+- Step 5: Call file_valid to verify AST, checksum, and structural validity across the reconstructed chain. Only file_valid confirms a cluster.
 - Step 6: If validation fails, backtrack to the previous valid cluster and test alternative candidates.
 - Step 7: When the full file byte length is reached and validated, call file_export to save the recovered file.
 
@@ -41,7 +45,7 @@ OUTPUT:
 Every turn, you MUST output a single valid JSON object without surrounding prose:
 {
   "thought": "<reasoning>",
-  "tool": "<disk_read | hex_search | file_read | file_valid | file_export>",
+  "tool": "<disk_read | hex_search | hex_score | file_read | file_valid | file_export>",
   "args": { <parameters> }
 }
 
@@ -187,6 +191,24 @@ SCHEMA = [
                     "size": {"type": "integer"}
                 },
                 "required": ["chain", "name", "size"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "hex_score",
+            "description": "Rank candidate clusters with ML continuity scores",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "candidates": {
+                        "type": "array",
+                        "items": {"type": "integer"}
+                    },
+                    "lang": {"type": "string"}
+                },
+                "required": ["candidates"]
             }
         }
     }

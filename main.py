@@ -11,6 +11,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 reader = importlib.import_module("tools.disk-read")
 searcher = importlib.import_module("tools.hex-search")
+scorer = importlib.import_module("tools.hex-score")
 validator = importlib.import_module("tools.file-valid")
 inspector = importlib.import_module("tools.file-read")
 exporter = importlib.import_module("tools.file-export")
@@ -132,7 +133,7 @@ def decode(resp, chain):
                     tool = data.get("tool") or data.get("action") or ""
                     args = data.get("args", {})
                     if not tool:
-                        for key in ("disk_read", "hex_search", "file_valid", "file_export", "file_read"):
+                        for key in ("disk_read", "hex_search", "hex_score", "file_valid", "file_export", "file_read"):
                             if key in data and isinstance(data[key], dict):
                                 tool = key
                                 args = data[key]
@@ -221,6 +222,10 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
             obs = searcher.execute(disk, info, args, chain=chain, lang=lang, exclude=exclude) + alert
             if obs.startswith("No candidate clusters found") and len(chain) > 1:
                 obs += f"\nAll candidates exhausted here. Backtrack to {display(chain[:-1])} with file_valid and try another branch."
+
+        elif tool in ("hex_score", "scorer", "score"):
+            exclude = set(locked) | rejected.get(chain[-1], set())
+            obs = scorer.execute(disk, info, args, chain=chain, lang=lang, exclude=exclude) + alert
 
         elif tool in ("disk_read", "read_cluster", "read"):
             cid = args.get("cluster")

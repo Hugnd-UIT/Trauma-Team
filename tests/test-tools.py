@@ -234,6 +234,26 @@ class TestTools(unittest.TestCase):
         self.assertTrue(ok_txt)
         self.assertEqual(meta_txt["confidence"], 0.7)
 
+    def test_ml_scorer_features_matrix_and_rank(self):
+        scorer = importlib.import_module("tools.hex-score")
+        ev = importlib.import_module("model.eval")
+        c1 = (b"int compute(int a, int b) {\n    return a + b;\n}\n" * 90)[:4096]
+        c2 = (b"int helper(int x) {\n    return compute(x, 1);\n}\n" * 90)[:4096]
+        noise = bytes((i * 73 + 19) % 256 for i in range(4096))
+
+        vec = ev.features(c1, c2, "c")
+        self.assertEqual(len(vec), 30)
+        self.assertGreater(scorer.score(c1, c2, "c"), scorer.score(c1, noise, "c"))
+
+        ranked = scorer.rank(c1, [(10, noise), (11, c2)], "c")
+        self.assertEqual(ranked[0]["cluster"], 11)
+        self.assertIn("ncd", ranked[0])
+        self.assertIn("bigram", ranked[0])
+
+        mat = scorer.matrix([c1, c2, noise], "c")
+        self.assertEqual(mat.shape, (3, 3))
+        self.assertGreater(mat[0, 1], mat[0, 2])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

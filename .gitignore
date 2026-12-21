@@ -26,6 +26,10 @@ dftt/
 
 # Runtime Outputs & Recovered Files
 outputs/
+data/raw/
+data/train/
+data/valid/
+data/test/
 
 # IDE & OS Junk
 .vscode/
