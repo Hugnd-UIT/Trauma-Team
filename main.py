@@ -353,18 +353,22 @@ def env():
                     os.environ.setdefault(key.strip(), val.strip())
 
 
-def report(img, parts, results, out_root="outputs"):
+def report(img, parts, results, out_root="outputs", partials=None):
     # Write JSON report
     os.makedirs(out_root, exist_ok=True)
     path = os.path.join(out_root, "info.json")
+    doc = {
+        "image": img,
+        "partitions": parts,
+        "total_items": sum(p.get("total_items", 0) for p in parts),
+        "recovered_count": len(results),
+        "recovered_files": results,
+    }
+    if partials:
+        doc["partial_count"] = len(partials)
+        doc["partial_files"] = partials
     with open(path, "w", encoding="utf-8") as f:
-        json.dump({
-            "image": img,
-            "partitions": parts,
-            "total_items": sum(p.get("total_items", 0) for p in parts),
-            "recovered_count": len(results),
-            "recovered_files": results
-        }, f, indent=2)
+        json.dump(doc, f, indent=2)
 
 
 def run(img):
@@ -379,8 +383,10 @@ def run(img):
     stem = os.path.splitext(os.path.basename(img))[0] or "default"
     out_root = os.path.join("outputs", stem)
     rec_dir = os.path.join(out_root, "recovered")
-    if os.path.exists(rec_dir):
-        shutil.rmtree(rec_dir)
+    part_dir = os.path.join(out_root, "partial")
+    for d in (rec_dir, part_dir):
+        if os.path.exists(d):
+            shutil.rmtree(d)
     os.makedirs(rec_dir, exist_ok=True)
     for stale in ("chain.json", "recovery.log"):
         path = os.path.join(out_root, stale)
@@ -406,6 +412,7 @@ def run(img):
         recovered = 0
         deleted_total = 0
         results = []
+        partials = []
         reports = []
 
         # Process each partition
@@ -483,7 +490,7 @@ def run(img):
                 "anomalies": issues
             }
             reports.append(preport)
-            report(img, reports, results, out_root=out_root)
+            report(img, reports, results, out_root=out_root, partials=partials)
 
             # Recover deleted files
             for item in targets:
@@ -493,6 +500,7 @@ def run(img):
                 lang = item.get("lang") or "raw"
                 chain = []
                 payload = b""
+                salvaged = None
 
                 log.info(f"=== Processing: {name} - {size} bytes - lang: {lang} ===")
 
@@ -524,20 +532,45 @@ def run(img):
                         seed = j_chain if j_chain and len(j_chain) > 1 else None
                         log.info("Method: FAT multi clusters")
                         payload, chain = recover(disk, item, info, bot, log, locked=locked, seed_chain=seed)
+                        if not chain or not payload:
+                            salvaged = solver.salvage(disk, info, item, locked=locked)
                     if chain:
                         log.info(f"Final chain: {display(chain)}")
+
+                if (not chain or not payload) and salvaged:
+                    res = exporter.save(salvaged["payload"], name, size=size, out_dir=part_dir, chain=salvaged["slots"])
+                    res.update({
+                        "status": "partial",
+                        "partition": label,
+                        "fs": fs,
+                        "head_chain": salvaged["head_chain"],
+                        "tail_chain": salvaged["tail_chain"],
+                        "gap_slots": salvaged["gap_slots"],
+                        "recovered_bytes": salvaged["recovered_bytes"],
+                        "total_bytes": salvaged["total_bytes"],
+                        "recovery_rate": salvaged["recovery_rate"],
+                    })
+                    for c in salvaged["head_chain"] + salvaged["tail_chain"]:
+                        claimed[c] = owner
+                    state.update(name, "partial", chain=salvaged["slots"])
+                    partials.append(res)
+                    pct = salvaged["recovery_rate"] * 100.0
+                    log.info(f"[~] PARTIAL SALVAGE: {salvaged['recovered_bytes']}/{size} bytes ({pct:.1f}%), gaps={salvaged['gap_slots']}")
+                    log.info(f"Saved -> {res['path']}")
+                    report(img, reports, results, out_root=out_root, partials=partials)
+                    continue
 
                 if not chain or not payload:
                     log.info("[!] FAILED: Unrecoverable!")
                     state.update(name, "failed", chain=[])
-                    report(img, reports, results, out_root=out_root)
+                    report(img, reports, results, out_root=out_root, partials=partials)
                     continue
 
                 ok, err, meta = validator.verify(payload, lang)
                 if not ok:
                     log.info(f"[!] FAILED: AST verification failed: {err}")
                     state.update(name, "failed", chain=chain)
-                    report(img, reports, results, out_root=out_root)
+                    report(img, reports, results, out_root=out_root, partials=partials)
                     continue
 
                 log.info(f"[+] Done. Verified: PASSED 100% - {lang} ({meta['oracle']}, confidence={meta['confidence']:.2f})")
@@ -554,12 +587,14 @@ def run(img):
                 recovered += 1
                 log.info(f"Saved -> {res['path']}")
                 log.info(f"SHA-256: {res['sha256']}")
-                report(img, reports, results, out_root=out_root)
+                report(img, reports, results, out_root=out_root, partials=partials)
 
-            report(img, reports, results, out_root=out_root)
+            report(img, reports, results, out_root=out_root, partials=partials)
 
         log.info("=== MISSION COMPLETE ===")
         log.info(f"[+] Done. Files recovered: {recovered} / {deleted_total}")
+        if partials:
+            log.info(f"[~] Partial salvage: {len(partials)} file(s)")
 
 
 if __name__ == "__main__":

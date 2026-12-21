@@ -303,6 +303,75 @@ class TestTools(unittest.TestCase):
             self.assertNotEqual(b_st_seq, "ok")
             self.assertEqual(ast_st, "joint")
 
+    def test_bidirectional_partial_overwrite_salvage(self):
+        solver = importlib.import_module("tools.stream-solve")
+        csize = 4096
+        info = {"data_lba": 0, "spc": 8, "bps": 512, "csize": csize}
+
+        jpg_path = os.path.join(project_root, "tests", "data", "images", "tests.jpg")
+        with open(jpg_path, "rb") as f:
+            jpg_raw = f.read()
+        needed = (len(jpg_raw) + csize - 1) // csize
+        padded = jpg_raw + b"\x00" * (needed * csize - len(jpg_raw))
+        clusters = [padded[i * csize:(i + 1) * csize] for i in range(needed)]
+        noise = bytes((i * 73 + 19) % 256 for i in range(csize))
+
+        mid_clusters = list(clusters)
+        mid_clusters[3] = noise
+        mid_clusters[4] = noise
+        img_mid = os.path.join(self.temp_dir, "salvage_jpg_mid.bin")
+        with open(img_mid, "wb") as f:
+            f.write(b"".join(mid_clusters) + b"\x00" * (csize * 2))
+
+        item_jpg = {"name": "tests.jpg", "path": "/tests.jpg", "cluster": 2, "size": len(jpg_raw), "lang": "jpg"}
+        with disk_read.Disk(img_mid) as disk:
+            sal = solver.salvage(disk, info, item_jpg, locked={})
+        self.assertIsNotNone(sal)
+        self.assertEqual(sal["gap_slots"], [3, 4])
+        self.assertGreaterEqual(sal["recovery_rate"], 0.75)
+        for i, cid in enumerate(sal["slots"]):
+            if cid is not None:
+                self.assertEqual(sal["payload"][i * csize:min(len(jpg_raw), (i + 1) * csize)], jpg_raw[i * csize:min(len(jpg_raw), (i + 1) * csize)])
+
+        head_clusters = list(clusters)
+        head_clusters[0] = b"\x00" * csize
+        img_head = os.path.join(self.temp_dir, "salvage_jpg_head.bin")
+        with open(img_head, "wb") as f:
+            f.write(b"".join(head_clusters) + b"\x00" * (csize * 2))
+        with disk_read.Disk(img_head) as disk:
+            sal_h = solver.salvage(disk, info, item_jpg, locked={})
+        self.assertIsNotNone(sal_h)
+        self.assertEqual(sal_h["head_chain"], [])
+        self.assertEqual(sal_h["gap_slots"], [0])
+        self.assertEqual(len(sal_h["tail_chain"]), needed - 1)
+
+        c_lines = [f"int fn_{i}(int x) {{\n    int acc = x + {i};\n    return acc * 2;\n}}\n" for i in range(650)]
+        c_raw = "".join(c_lines).encode("utf-8")[:40000]
+        c_needed = (len(c_raw) + csize - 1) // csize
+        c_pad = c_raw + b"\x00" * (c_needed * csize - len(c_raw))
+        c_clusters = [c_pad[i * csize:(i + 1) * csize] for i in range(c_needed)]
+        prose = (b"The quick brown fox jumps over the lazy dog near the quiet river bank.\n" * 80)[:csize]
+        c_clusters[4] = prose
+        c_clusters[5] = prose
+        img_c = os.path.join(self.temp_dir, "salvage_c_mid.bin")
+        with open(img_c, "wb") as f:
+            f.write(b"".join(c_clusters) + b"\x00" * (csize * 2))
+        item_c = {"name": "mod.c", "path": "/mod.c", "cluster": 2, "size": len(c_raw), "lang": "c"}
+        with disk_read.Disk(img_c) as disk:
+            sal_c = solver.salvage(disk, info, item_c, locked={})
+        self.assertIsNotNone(sal_c)
+        self.assertEqual(sal_c["gap_slots"], [4, 5])
+        self.assertGreaterEqual(sal_c["recovery_rate"], 0.78)
+        for i, cid in enumerate(sal_c["slots"]):
+            if cid is not None:
+                self.assertEqual(sal_c["payload"][i * csize:min(len(c_raw), (i + 1) * csize)], c_raw[i * csize:min(len(c_raw), (i + 1) * csize)])
+
+        img_zero = os.path.join(self.temp_dir, "salvage_zero.bin")
+        with open(img_zero, "wb") as f:
+            f.write(b"\x00" * (csize * 12))
+        with disk_read.Disk(img_zero) as disk:
+            self.assertIsNone(solver.salvage(disk, info, item_c, locked={}))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -451,6 +451,176 @@ def joint(disk, info, targets, active_locked, max_sols=4):
     return out
 
 
+def _tail_anchor(disk, info, start, needed, size, kind, head, locked):
+    # Locate candidate EOF cluster via structural markers, FAT slack, and ML
+    data_lba = info["data_lba"]
+    spc = info["spc"]
+    bps = info["bps"]
+    csize = info["csize"]
+    total_c = (disk.size() - data_lba * bps) // (spc * bps) + 2
+    rem = size % csize
+    blocked = set(head) | set(locked)
+    est_end = (head[-1] + (needed - len(head))) if head else (start + needed - 1)
+    est_end = max(2, min(total_c - 1, est_end))
+
+    order = [est_end]
+    max_d = min(256, max(total_c - est_end, est_end - 1))
+    for d in range(1, max_d):
+        if est_end + d < total_c:
+            order.append(est_end + d)
+        if est_end - d >= 2:
+            order.append(est_end - d)
+
+    is_bin = kind in validator.BINARY_LANGS
+    cands = []
+    for cid in order:
+        if cid in blocked:
+            continue
+        raw = disk.cluster(cid, data_lba, spc, bps)
+        if not validator.cluster_ok(raw, kind, is_last=True)[0]:
+            continue
+        prio = 2
+        if kind in validator.ZIP_LANGS and b"PK\x05\x06" in raw:
+            prio = 0
+        elif kind in JPG_LANGS and b"\xFF\xD9" in raw:
+            prio = 0
+        elif kind == "png" and b"IEND" in raw:
+            prio = 0
+        elif kind == "pdf" and b"%%EOF" in raw:
+            prio = 0
+        elif not is_bin:
+            body = raw[:rem] if rem else raw
+            if rem and raw[rem:] == b"\x00" * (csize - rem) and any(body):
+                prio = 0
+            elif any(body):
+                prio = 1
+        if is_bin and prio != 0:
+            continue
+        if not head and (prio != 0 or abs(cid - est_end) > 32):
+            continue
+        cands.append((prio, abs(cid - est_end), cid, raw))
+        if len(cands) >= 32:
+            break
+
+    if not cands:
+        return None
+
+    scores = {}
+    if head:
+        ref = b"".join(disk.cluster(c, data_lba, spc, bps) for c in head[-3:])
+        scores = {r["cluster"]: r["score"] for r in scorer.rank(ref, [(cid, raw) for _, _, cid, raw in cands], kind)}
+
+    cands.sort(key=lambda x: (x[0], -(round(scores.get(x[2], 0.0), 2) if head else 0.0), x[1]))
+    prio, dist, cid, _ = cands[0]
+    ml = scores.get(cid, 0.0)
+    if prio == 0:
+        if not is_bin and head and ml < 0.25 and dist > 4:
+            return None
+        return cid
+    if head and ml >= 0.45:
+        return cid
+    return None
+
+
+def salvage(disk, info, item, locked=None):
+    # Bidirectional partial-overwrite recovery (head -> gap <- tail)
+    size = item.get("size", 0)
+    csize = info["csize"]
+    needed = (size + csize - 1) // csize
+    start = item.get("cluster", 0)
+    kind = (item.get("lang") or "txt").lower().lstrip(".")
+    locked = locked or {}
+
+    if start < 2 or needed < 2 or kind not in STRICT_SOLVE:
+        return None
+
+    data_lba = info["data_lba"]
+    spc = info["spc"]
+    bps = info["bps"]
+    total_c = (disk.size() - data_lba * bps) // (spc * bps) + 2
+    is_bin = kind in validator.BINARY_LANGS
+    fwd_th = 0.25
+    bwd_th = 0.50 if kind in (JPG_LANGS | validator.ZIP_LANGS | {"png"}) else (0.30 if is_bin else 0.25)
+    start_sigs = (b"\xFF\xD8\xFF", b"\x89PNG\r\n\x1a\n", b"%PDF-", b"\xD0\xCF\x11\xE0")
+
+    # Forward prefix walk until first corrupted or overwritten cluster
+    head = []
+    first = disk.cluster(start, data_lba, spc, bps)
+    if start not in locked and validator.cluster_ok(first, kind, is_last=False)[0]:
+        head = [start]
+        while len(head) < needed - 1:
+            nxt = head[-1] + 1
+            if nxt >= total_c or nxt in locked or nxt in head:
+                break
+            raw = disk.cluster(nxt, data_lba, spc, bps)
+            if not validator.cluster_ok(raw, kind, is_last=False)[0]:
+                break
+            prefix = _read_chain(disk, info, head, size)
+            if not validator.partial(prefix + raw, kind)[0]:
+                break
+            if not is_bin:
+                win = b"".join(disk.cluster(c, data_lba, spc, bps) for c in head[-3:])
+                if scorer.score(win, raw, kind) < fwd_th:
+                    break
+            head.append(nxt)
+
+    # Tail anchor detection and backward suffix walk
+    tail = []
+    max_tail = needed - len(head) - 1
+    if max_tail >= 1:
+        anchor = _tail_anchor(disk, info, start, needed, size, kind, head, locked)
+        if anchor is not None:
+            tail = [anchor]
+            while len(tail) < max_tail:
+                prv = tail[0] - 1
+                if prv < 2 or prv in locked or prv in head or prv in tail:
+                    break
+                raw = disk.cluster(prv, data_lba, spc, bps)
+                if not validator.cluster_ok(raw, kind, is_last=False)[0]:
+                    break
+                if is_bin and any(raw.startswith(sig) for sig in start_sigs):
+                    break
+                if not is_bin:
+                    if not validator.txt(raw, complete=False)[0]:
+                        break
+                cur_win = b"".join(disk.cluster(c, data_lba, spc, bps) for c in tail[:3])
+                if scorer.score(raw, cur_win, kind) < bwd_th:
+                    break
+                tail.insert(0, prv)
+
+    if not head and not tail:
+        return None
+
+    # Assemble exact-offset salvage payload without fabricating overwritten bytes
+    gap_cnt = needed - len(head) - len(tail)
+    slots = list(head) + [None] * gap_cnt + list(tail)
+    gap_slots = [i for i, c in enumerate(slots) if c is None]
+
+    parts = []
+    rec_bytes = 0
+    for i, cid in enumerate(slots):
+        slot_len = min(csize, size - i * csize)
+        if cid is not None:
+            parts.append(disk.cluster(cid, data_lba, spc, bps))
+            rec_bytes += slot_len
+        else:
+            parts.append(b"\x00" * csize)
+
+    if rec_bytes <= 0:
+        return None
+
+    return {
+        "payload": b"".join(parts)[:size],
+        "slots": slots,
+        "head_chain": head,
+        "tail_chain": tail,
+        "gap_slots": gap_slots,
+        "recovered_bytes": rec_bytes,
+        "total_bytes": size,
+        "recovery_rate": round(rec_bytes / size, 4),
+    }
+
+
 def runs(chain):
     # Count contiguous runs
     if not chain:
