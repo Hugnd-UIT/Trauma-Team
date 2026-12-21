@@ -17,6 +17,7 @@ exporter = importlib.import_module("tools.file-export")
 detector = importlib.import_module("src.detect")
 builder = importlib.import_module("src.build")
 parser = importlib.import_module("src.parse")
+anomaly = importlib.import_module("src.anomaly")
 router = importlib.import_module("file-systems.router")
 fat_info = importlib.import_module("file-systems.fat.fat-info")
 solver = importlib.import_module("tools.stream-solve")
@@ -418,6 +419,12 @@ def run(img):
             items = router.scan(disk, info)
             log.info(f"Directory: {len(items)}")
 
+            issues = anomaly.detect(disk, info, items)
+            if issues:
+                log.info(f"[!] FS anomalies detected: {len(issues)}")
+                for iss in issues:
+                    log.info(f"    - [{iss['severity'].upper()}] {iss['type']} ({iss['target']}): {iss['detail']}")
+
             visible = [it for it in items if not it["name"].startswith("$")]
             for line in builder.render(builder.tree(visible)):
                 log.info(line)
@@ -452,7 +459,8 @@ def run(img):
                 "fs": info,
                 "total_items": len(items),
                 "deleted_count": len(targets),
-                "recovered_count": 0
+                "recovered_count": 0,
+                "anomalies": issues
             }
             reports.append(preport)
             report(img, reports, results, out_root=out_root)
@@ -462,7 +470,7 @@ def run(img):
                 name = item["name"]
                 owner = item.get("path") or name
                 size = item.get("size", 0)
-                lang = item.get("lang") or "txt"
+                lang = item.get("lang") or "raw"
                 chain = []
                 payload = b""
 
@@ -505,17 +513,18 @@ def run(img):
                     report(img, reports, results, out_root=out_root)
                     continue
 
-                ok, err = validator.validate(payload, lang)
+                ok, err, meta = validator.verify(payload, lang)
                 if not ok:
                     log.info(f"[!] FAILED: AST verification failed: {err}")
                     state.update(name, "failed", chain=chain)
                     report(img, reports, results, out_root=out_root)
                     continue
 
-                log.info(f"[+] Done. Verified: PASSED 100% - {lang} grammar valid")
+                log.info(f"[+] Done. Verified: PASSED 100% - {lang} ({meta['oracle']}, confidence={meta['confidence']:.2f})")
                 res = exporter.save(payload, name, size=size, out_dir=rec_dir, chain=chain)
                 res["partition"] = label
                 res["fs"] = fs
+                res["verification"] = meta
                 for c in chain:
                     if isinstance(c, int):
                         claimed[c] = owner

@@ -206,6 +206,43 @@ class TestFileSystems(unittest.TestCase):
         self.assertEqual(gpt_parts[0]["scheme"], "GPT")
         self.assertEqual(gpt_parts[0]["start_lba"], 2048)
 
+    def test_fs_anomaly_detection(self):
+        anomaly = importlib.import_module("src.anomaly")
+
+        ntfs_disk = DummyDisk(b"\x00" * 65536, total_size=65536)
+        ntfs_info = {"fs": "NTFS", "csize": 4096}
+        ntfs_items = [
+            {"id": 30, "name": "a.txt", "path": "/a.txt", "parent_id": 5, "size": 4096, "is_dir": False, "resident": False, "runs": [(1, 2)]},
+            {"id": 31, "name": "b.txt", "path": "/b.txt", "parent_id": 5, "size": 8192, "is_dir": False, "resident": False, "runs": [(1, 2)]},
+            {"id": 32, "name": "orphan.txt", "path": "/orphan.txt", "parent_id": 30, "size": 100, "is_dir": False, "resident": True, "runs": []},
+            {"id": 33, "name": "loopA", "path": "/loopA", "parent_id": 34, "size": 0, "is_dir": True, "resident": False, "runs": []},
+            {"id": 34, "name": "loopB", "path": "/loopB", "parent_id": 33, "size": 0, "is_dir": True, "resident": False, "runs": []},
+            {"id": 35, "name": "oob.bin", "path": "/oob.bin", "parent_id": 5, "size": 4096, "is_dir": False, "resident": False, "runs": [(2, 99)]},
+        ]
+        ntfs_issues = anomaly.detect(ntfs_disk, ntfs_info, ntfs_items)
+        ntfs_types = {iss["type"] for iss in ntfs_issues}
+        self.assertIn("cross_link", ntfs_types)
+        self.assertIn("size_mismatch", ntfs_types)
+        self.assertIn("orphan_parent", ntfs_types)
+        self.assertIn("dir_loop", ntfs_types)
+        self.assertIn("bad_cluster", ntfs_types)
+
+        fat_raw = bytearray(65536)
+        struct.pack_into("<H", fat_raw, 512 + 2 * 2, 3)
+        struct.pack_into("<H", fat_raw, 512 + 3 * 2, 2)
+        struct.pack_into("<H", fat_raw, 512 + 4 * 2, 0xFFF7)
+        fat_disk = DummyDisk(bytes(fat_raw), total_size=len(fat_raw))
+        fat_info = {"fs": "FAT16", "bps": 512, "spc": 2, "res": 1, "data_lba": 16, "csize": 1024}
+        fat_items = [
+            {"name": "LOOPDIR", "path": "/LOOPDIR", "cluster": 2, "size": 0, "deleted": False, "is_dir": True},
+            {"name": "BAD.TXT", "path": "/BAD.TXT", "cluster": 4, "size": 4096, "deleted": False, "is_dir": False},
+        ]
+        fat_issues = anomaly.detect(fat_disk, fat_info, fat_items)
+        fat_types = {iss["type"] for iss in fat_issues}
+        self.assertIn("dir_loop", fat_types)
+        self.assertIn("bad_cluster", fat_types)
+        self.assertIn("size_mismatch", fat_types)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

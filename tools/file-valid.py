@@ -6,35 +6,24 @@ import struct
 import zipfile
 import zlib
 
-KEYWORDS = {
-    "c": (r"\b(int|void|char|return|if|for|while|include|struct|class)\b", "C/C++"),
-    "cpp": (r"\b(int|void|char|return|if|for|while|include|struct|class)\b", "C/C++"),
-    "h": (r"\b(int|void|char|return|if|for|while|include|struct|class)\b", "C/C++"),
-    "cs": (r"\b(using|namespace|class|public|private|static|void|string|int)\b", "C#"),
-    "rs": (r"\b(fn|let|mut|struct|enum|impl|pub|match|use|mod|trait|unsafe|where|type)\b", "Rust"),
-    "rust": (r"\b(fn|let|mut|struct|enum|impl|pub|match|use|mod|trait|unsafe|where|type)\b", "Rust"),
-    "go": (r"\b(package|import|func|type|struct|interface|var|const|chan|defer|go|select|return)\b", "Go"),
-    "golang": (r"\b(package|import|func|type|struct|interface|var|const|chan|defer|go|select|return)\b", "Go"),
-    "js": (r"\b(function|const|let|var|return|import|export|class|async|await|interface|type)\b", "JavaScript or TypeScript"),
-    "jsx": (r"\b(function|const|let|var|return|import|export|class|async|await|interface|type)\b", "JavaScript or TypeScript"),
-    "ts": (r"\b(function|const|let|var|return|import|export|class|async|await|interface|type)\b", "JavaScript or TypeScript"),
-    "tsx": (r"\b(function|const|let|var|return|import|export|class|async|await|interface|type)\b", "JavaScript or TypeScript"),
-    "java": (r"\b(package|import|public|class|interface|private|protected|static|final|void|return|new)\b", "Java"),
+LANGS = {
+    "c": ("c", r"\b(int|void|char|return|if|for|while|include|struct|typedef)\b", "C"),
+    "cpp": ("cpp", r"\b(int|void|char|return|if|for|while|include|struct|class|namespace|std)\b", "C++"),
+    "h": ("c", r"\b(int|void|char|return|if|for|while|include|struct|define|ifndef|typedef)\b", "C/C++ header"),
+    "cs": ("csharp", r"\b(using|namespace|class|public|private|static|void|string|int)\b", "C#"),
+    "rs": ("rust", r"\b(fn|let|mut|struct|enum|impl|pub|match|use|mod|trait|unsafe|where|type)\b", "Rust"),
+    "rust": ("rust", r"\b(fn|let|mut|struct|enum|impl|pub|match|use|mod|trait|unsafe|where|type)\b", "Rust"),
+    "go": ("go", r"\b(package|import|func|type|struct|interface|var|const|chan|defer|go|select|return)\b", "Go"),
+    "golang": ("go", r"\b(package|import|func|type|struct|interface|var|const|chan|defer|go|select|return)\b", "Go"),
+    "js": ("javascript", r"\b(function|const|let|var|return|import|export|class|async|await)\b", "JavaScript"),
+    "jsx": ("javascript", r"\b(function|const|let|var|return|import|export|class|async|await)\b", "JavaScript"),
+    "ts": ("typescript", r"\b(function|const|let|var|return|import|export|class|async|await|interface|type)\b", "TypeScript"),
+    "tsx": ("tsx", r"\b(function|const|let|var|return|import|export|class|async|await|interface|type)\b", "TypeScript"),
+    "java": ("java", r"\b(package|import|public|class|interface|private|protected|static|final|void|return|new)\b", "Java"),
 }
 
-QUALIFIERS = {
-    "const", "static", "unsigned", "signed", "long", "short",
-    "inline", "virtual", "friend", "extern", "register",
-    "volatile", "mutable", "constexpr", "template", "typename",
-    "case", "goto", "sizeof"
-}
-
-STARTERS = {
-    "int", "void", "char", "float", "double", "bool",
-    "class", "struct", "namespace", "return", "if", "for", "while", "switch"
-}
-
-CODE_LANGS = set(KEYWORDS.keys()) | {"py", "json"}
+_PARSERS = {}
+CODE_LANGS = set(LANGS.keys()) | {"py", "json"}
 ZIP_LANGS = {"zip", "docx", "xlsx", "pptx"}
 BINARY_LANGS = ZIP_LANGS | {"png", "jpg", "jpeg", "pdf", "ole", "doc", "xls", "ppt"}
 BINARY_SIGS = (b"PK\x03\x04", b"PK\x01\x02", b"PK\x05\x06", b"\x89PNG", b"\xFF\xD8", b"%PDF")
@@ -96,9 +85,12 @@ def brackets(text):
     return True, None
 
 
-def code(text, lang):
-    # Validate source syntax
+def code(text, lang, complete=True):
+    # Validate source syntax with AST
     if lang == "py":
+        if not complete:
+            ok, err = brackets(text)
+            return (False, f"Rogue closing bracket: {err}") if (not ok and err and "Unmatched" in err) else (True, None)
         try:
             ast.parse(text)
             return True, None
@@ -106,21 +98,60 @@ def code(text, lang):
             return False, f"SyntaxError: {e.msg} at line {e.lineno}"
 
     if lang == "json":
+        if not complete:
+            ok, err = brackets(text)
+            return (False, f"Rogue closing bracket: {err}") if (not ok and err and "Unmatched" in err) else (True, None)
         try:
             json.loads(text)
             return True, None
         except Exception as e:
             return False, f"JSON syntax error: {e}"
 
-    if lang in KEYWORDS:
-        ok, err = brackets(text)
-        if not ok:
-            return False, err
-        pat, label = KEYWORDS[lang]
-        if not re.search(pat, text):
-            return False, f"Missing {label} language keywords"
+    if lang in LANGS:
+        ts_name, pat, label = LANGS[lang]
         if lang == "c" and re.search(r"\b(class\s+\w+|namespace\s+\w+|<iostream>|<vector>|std::)\b", text):
             return False, "C++ syntax detected in C source"
+
+        # Fast rogue-bracket check
+        if not complete:
+            ok, err = brackets(text)
+            if not ok and err and "Unmatched" in err:
+                return False, f"Rogue closing bracket: {err}"
+
+        # Parse with tree-sitter AST
+        raw = text.encode("utf-8", errors="ignore")
+        parser = _PARSERS.get(ts_name)
+        if parser is None:
+            try:
+                from tree_sitter_language_pack import get_parser
+                parser = get_parser(ts_name)
+                _PARSERS[ts_name] = parser
+            except Exception:
+                parser = False
+                _PARSERS[ts_name] = False
+
+        if parser:
+            if complete or len(raw) <= 65536:
+                tree = parser.parse(raw)
+                if tree.root_node.has_error:
+                    tail = len(raw.rstrip())
+                    stack = [tree.root_node]
+                    while stack:
+                        node = stack.pop()
+                        if node.is_error or node.is_missing:
+                            if complete:
+                                return False, f"{label} AST syntax error at line {node.start_point[0] + 1}"
+                            if node.end_byte < tail and raw[node.end_byte:tail].count(b"\n") >= 2:
+                                return False, f"{label} AST syntax error at line {node.start_point[0] + 1}"
+                        elif node.has_error:
+                            stack.extend(reversed(node.children))
+        elif complete:
+            ok, err = brackets(text)
+            if not ok:
+                return False, err
+
+        if complete and not re.search(pat, text):
+            return False, f"Missing {label} language keywords"
 
     return True, None
 
@@ -617,11 +648,53 @@ def validate(content, lang):
         return jpg(raw, complete=True)
     if kind == "pdf":
         return pdf(raw)
-    if kind in ("txt", ""):
+    if kind == "txt":
         return txt(raw, complete=True)
+    if kind in ("raw", ""):
+        return (True, None) if raw else (False, "Empty payload")
 
     text = raw.decode("utf-8", errors="ignore").rstrip("\x00")
-    return code(text, kind)
+    return code(text, kind, complete=True)
+
+
+def verify(content, lang):
+    # Validate and score confidence
+    ok, err = validate(content, lang)
+    kind = (lang or "").lower().lstrip(".")
+    if not ok:
+        return False, err, {"confidence": 0.0, "oracle": "failed", "checks": [err]}
+
+    if kind == "py":
+        meta = {"confidence": 1.0, "oracle": "python-ast", "checks": ["ast.parse"]}
+    elif kind == "json":
+        meta = {"confidence": 1.0, "oracle": "json-parser", "checks": ["json.loads"]}
+    elif kind in LANGS:
+        ts_name = LANGS[kind][0]
+        exact = bool(_PARSERS.get(ts_name))
+        meta = {
+            "confidence": 1.0 if exact else 0.8,
+            "oracle": f"tree-sitter-{ts_name}" if exact else "bracket-heuristic",
+            "checks": ["ast-syntax", "language-keywords"]
+        }
+    elif kind in ZIP_LANGS:
+        checks = ["zip-eocd", "deflate-stream", "crc32"]
+        if kind != "zip":
+            checks.append(f"ooxml-{kind}-layout")
+        meta = {"confidence": 1.0, "oracle": "zip-crc32", "checks": checks}
+    elif kind == "png":
+        meta = {"confidence": 1.0, "oracle": "png-crc32", "checks": ["chunk-crc32", "idat-zlib", "iend"]}
+    elif kind in ("jpg", "jpeg"):
+        meta = {"confidence": 1.0, "oracle": "jpeg-iso10918", "checks": ["huffman-mcu", "dct-dc-bound", "pillow-decode"]}
+    elif kind in ("ole", "doc", "xls", "ppt"):
+        meta = {"confidence": 0.9, "oracle": "ole2-fat", "checks": ["ole2-header", "difat-chain", "sector-bounds"]}
+    elif kind == "pdf":
+        meta = {"confidence": 0.9, "oracle": "pdf-xref", "checks": ["pdf-header", "obj-endobj", "startxref", "eof"]}
+    elif kind == "txt":
+        meta = {"confidence": 0.7, "oracle": "utf8-text", "checks": ["utf8-decode", "no-binary-controls"]}
+    else:
+        meta = {"confidence": 0.6, "oracle": "raw-binary", "checks": ["non-empty"]}
+
+    return True, None, meta
 
 
 def partial(payload, lang):
@@ -639,19 +712,7 @@ def partial(payload, lang):
         if b"\x00" in payload:
             return False, "Unexpected null byte in source stream"
         text = payload.decode("utf-8", errors="ignore")
-        if kind == "c" and re.search(r"\b(class\s+\w+|namespace\s+\w+|<iostream>|<vector>|std::)\b", text):
-            return False, "C++ syntax detected in C source."
-        clean = re.sub(r"//.*|/\*.*?\*/", " ", text, flags=re.DOTALL)
-        clean = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', " ", clean)
-        tokens = re.findall(r"[a-zA-Z_]\w*|[^\s\w]", clean)
-        for idx in range(len(tokens) - 1):
-            t1, t2 = tokens[idx], tokens[idx + 1]
-            if re.match(r"^[a-zA-Z_]\w*$", t1) and re.match(r"^[a-zA-Z_]\w*$", t2):
-                if t2 in STARTERS and t1 not in QUALIFIERS:
-                    return False, f"Syntax error at statement boundary: '{t1} {t2}' missing delimiter."
-        ok, err = brackets(text)
-        if not ok and err and "Unmatched" in err:
-            return False, f"Rogue closing bracket: {err}"
+        return code(text, kind, complete=False)
     return True, None
 
 

@@ -6,7 +6,7 @@ EXTS = {
     ".json": "json", ".png": "png", ".jpg": "jpg", ".jpeg": "jpg",
     ".doc": "doc", ".xls": "xls", ".ppt": "ppt",
     ".docx": "docx", ".xlsx": "xlsx", ".pptx": "pptx",
-    ".pdf": "pdf", ".zip": "zip"
+    ".pdf": "pdf", ".zip": "zip", ".txt": "txt"
 }
 
 

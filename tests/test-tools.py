@@ -209,6 +209,31 @@ class TestTools(unittest.TestCase):
         sz_pdf = carver.pdf(pdf_bytes + b"\x00" * 64 + b"%PDF-1.4\n%%EOF", 0)
         self.assertEqual(sz_pdf, len(pdf_bytes))
 
+    def test_treesitter_ast_and_confidence_verify(self):
+        broken_c = b"int main() { int = ; return 0; }\n"
+        ok_bad, err_bad, meta_bad = file_valid.verify(broken_c, "c")
+        self.assertFalse(ok_bad)
+        self.assertIn("AST", err_bad)
+        self.assertEqual(meta_bad["confidence"], 0.0)
+
+        valid_c = b"int main() {\n    int x = 1;\n    return x;\n}\n"
+        ok_c, _, meta_c = file_valid.verify(valid_c, "c")
+        self.assertTrue(ok_c)
+        self.assertEqual(meta_c["confidence"], 1.0)
+        self.assertEqual(meta_c["oracle"], "tree-sitter-c")
+
+        good_prefix = b"int a() {\n    int x = 1;\n    return x;\n}\nint b() {\n    int y = "
+        ok_pre, _ = file_valid.partial(good_prefix, "c")
+        self.assertTrue(ok_pre)
+
+        bad_interior = b"int a() {\n    int = ;\n    return 0;\n}\nint b() {\n    int y = 2;\n    return y;\n}\n"
+        ok_int, _ = file_valid.partial(bad_interior, "c")
+        self.assertFalse(ok_int)
+
+        ok_txt, _, meta_txt = file_valid.verify(b"hello world\n", "txt")
+        self.assertTrue(ok_txt)
+        self.assertEqual(meta_txt["confidence"], 0.7)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
