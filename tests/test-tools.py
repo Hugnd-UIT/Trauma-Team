@@ -372,6 +372,82 @@ class TestTools(unittest.TestCase):
         with disk_read.Disk(img_zero) as disk:
             self.assertIsNone(solver.salvage(disk, info, item_c, locked={}))
 
+    def test_zero_fabrication_proof_and_tamper_detection(self):
+        proof = importlib.import_module("src.proof")
+        verifier = importlib.import_module("verify")
+        solver = importlib.import_module("tools.stream-solve")
+        csize = 512
+        info = {"fs": "FAT16", "data_lba": 0, "spc": 1, "bps": 512, "csize": csize}
+
+        c2 = (b"int f0(int x) { return x + 1; }\n" * 16)[:csize]
+        c3 = b"X" * csize
+        c4 = (b"int f1(int x) { return f0(x); }\n" * 10)[:250] + b"\x00" * (csize - 250)
+        img_path = os.path.join(self.temp_dir, "proof_disk.bin")
+        with open(img_path, "wb") as f:
+            f.write(c2 + c3 + c4)
+
+        out_root = os.path.join(self.temp_dir, "proof_out")
+        rec_dir = os.path.join(out_root, "recovered")
+        item = {"name": "a.c", "path": "/a.c", "cluster": 2, "size": 512 + 250, "lang": "c"}
+        res = file_export.save(c2 + c4, "a.c", size=item["size"], out_dir=rec_dir, chain=[2, 4])
+        res["partition"] = "Partition 1"
+
+        with disk_read.Disk(img_path) as disk:
+            ent = proof.entry(disk, info, item, res, "solver", status="complete", chain=[2, 4], verification={"oracle": "tree-sitter-c", "confidence": 1.0}, out_root=out_root)
+        self.assertEqual(len(ent["extents"]), 2)
+        self.assertEqual(len(ent["decisions"]), 1)
+        self.assertEqual(ent["decisions"][0]["from"], 2)
+        self.assertEqual(ent["decisions"][0]["to"], 4)
+
+        pfile = proof.write(img_path, [ent], out_root)
+        ok, checks = verifier.verify(img_path, pfile)
+        self.assertTrue(ok)
+        self.assertEqual(len(checks), 1)
+        self.assertTrue(checks[0]["proven"])
+
+        with open(res["path"], "r+b") as f:
+            b0 = f.read(1)
+            f.seek(0)
+            f.write(bytes([b0[0] ^ 0xFF]))
+        ok_t, checks_t = verifier.verify(img_path, pfile)
+        self.assertFalse(ok_t)
+        self.assertFalse(checks_t[0]["proven"])
+
+        with open(res["path"], "r+b") as f:
+            f.seek(0)
+            f.write(b0)
+        with open(img_path, "r+b") as f:
+            f.seek(10)
+            f.write(b"\xFF")
+        ok_img, checks_img = verifier.verify(img_path, pfile)
+        self.assertFalse(ok_img)
+        self.assertIn("Disk image mismatch", checks_img[0]["reason"])
+
+        jpg_path = os.path.join(project_root, "tests", "data", "images", "tests.jpg")
+        with open(jpg_path, "rb") as f:
+            jpg_raw = f.read()
+        jcsize = 4096
+        jinfo = {"fs": "FAT16", "data_lba": 0, "spc": 8, "bps": 512, "csize": jcsize}
+        needed = (len(jpg_raw) + jcsize - 1) // jcsize
+        jpad = jpg_raw + b"\x00" * (needed * jcsize - len(jpg_raw))
+        jcs = [jpad[i * jcsize:(i + 1) * jcsize] for i in range(needed)]
+        jcs[3] = bytes((i * 73 + 19) % 256 for i in range(jcsize))
+        jimg = os.path.join(self.temp_dir, "proof_partial.bin")
+        with open(jimg, "wb") as f:
+            f.write(b"".join(jcs))
+        jitem = {"name": "p.jpg", "path": "/p.jpg", "cluster": 2, "size": len(jpg_raw), "lang": "jpg"}
+        jroot = os.path.join(self.temp_dir, "proof_part_out")
+        with disk_read.Disk(jimg) as disk:
+            sal = solver.salvage(disk, jinfo, jitem, locked={})
+            jres = file_export.save(sal["payload"], "p.jpg", size=len(jpg_raw), out_dir=os.path.join(jroot, "partial"), chain=sal["slots"])
+            jres["gap_slots"] = sal["gap_slots"]
+            jent = proof.entry(disk, jinfo, jitem, jres, "salvage", status="partial", slots=sal["slots"], out_root=jroot)
+        jpfile = proof.write(jimg, [jent], jroot)
+        ok_p, checks_p = verifier.verify(jimg, jpfile)
+        self.assertTrue(ok_p)
+        self.assertTrue(checks_p[0]["proven"])
+        self.assertEqual(checks_p[0]["status"], "partial")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

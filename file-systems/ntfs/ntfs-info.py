@@ -50,6 +50,7 @@ def record(rec, idx=0):
     parent_id = 5
     size = 0
     resident = None
+    res_off = None
     data_runs = []
 
     while pos < len(rec) - 8:
@@ -77,7 +78,8 @@ def record(rec, idx=0):
                 dlen = struct.unpack_from("<I", rec, pos + 0x10)[0]
                 doff = struct.unpack_from("<H", rec, pos + 0x14)[0]
                 size = dlen
-                resident = rec[pos + doff:pos + doff + dlen]
+                res_off = pos + doff
+                resident = rec[res_off:res_off + dlen]
             else:
                 size = struct.unpack_from("<Q", rec, pos + 0x30)[0]
                 roff = struct.unpack_from("<H", rec, pos + 0x20)[0]
@@ -99,6 +101,7 @@ def record(rec, idx=0):
         "lang": EXTS.get(ext, ""),
         "resident": resident is not None,
         "resident_data": resident,
+        "resident_offset": res_off,
         "cluster": data_runs[0][1] if data_runs else 0,
         "runs": data_runs
     }
@@ -129,6 +132,7 @@ def carve(disk, info=None, chunk=1048576, limit=2000):
                 if item and item["name"] not in seen:
                     seen.add(item["name"])
                     item["offset"] = off
+                    item["mft_offset"] = off
                     item["path"] = "/" + item["name"]
                     files.append(item)
                     rid += 1
@@ -171,6 +175,7 @@ def scan(disk, info, limit=None):
                 rec = disk.read(run_off + off, rsize)
                 item = record(rec, idx)
                 if item:
+                    item["mft_offset"] = run_off + off
                     nodes[idx] = item
                     files.append(item)
                 idx += 1
@@ -191,6 +196,7 @@ def scan(disk, info, limit=None):
             empty = 0
             item = record(rec, idx)
             if item:
+                item["mft_offset"] = off
                 nodes[idx] = item
                 files.append(item)
 
@@ -207,6 +213,7 @@ def scan(disk, info, limit=None):
                     continue
                 item = record(rec, idx)
                 if item:
+                    item["mft_offset"] = off
                     nodes[idx] = item
                     files.append(item)
 

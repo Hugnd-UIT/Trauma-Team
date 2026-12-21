@@ -19,6 +19,7 @@ detector = importlib.import_module("src.detect")
 builder = importlib.import_module("src.build")
 parser = importlib.import_module("src.parse")
 anomaly = importlib.import_module("src.anomaly")
+proof = importlib.import_module("src.proof")
 router = importlib.import_module("file-systems.router")
 fat_info = importlib.import_module("file-systems.fat.fat-info")
 solver = importlib.import_module("tools.stream-solve")
@@ -388,7 +389,7 @@ def run(img):
         if os.path.exists(d):
             shutil.rmtree(d)
     os.makedirs(rec_dir, exist_ok=True)
-    for stale in ("chain.json", "recovery.log"):
+    for stale in ("chain.json", "recovery.log", "proof.json"):
         path = os.path.join(out_root, stale)
         if os.path.exists(path):
             os.remove(path)
@@ -413,6 +414,7 @@ def run(img):
         deleted_total = 0
         results = []
         partials = []
+        proofs = []
         reports = []
 
         # Process each partition
@@ -501,35 +503,42 @@ def run(img):
                 chain = []
                 payload = b""
                 salvaged = None
+                method = "unknown"
 
                 log.info(f"=== Processing: {name} - {size} bytes - lang: {lang} ===")
 
                 if item.get("carved") and item.get("payload") is not None:
                     payload = item["payload"]
                     chain = [item.get("cluster", 0)]
+                    method = "carve"
                     log.info(f"Method: Binary raw carve - {lang}")
                 elif item.get("resident") and item.get("resident_data") is not None:
                     payload = item["resident_data"][:size]
                     chain = ["Resident"]
+                    method = "ntfs-resident"
                     log.info("Method: NTFS single cluster")
                 elif fs == "NTFS" and item.get("runs"):
                     payload = extract(disk, item["runs"], info["spc"], info["bps"])[:size]
                     chain = [c for rlen, lcn in item["runs"] for c in range(lcn, lcn + rlen)]
+                    method = "ntfs-runs"
                     log.info("Method: NTFS multi clusters")
                 elif fs.startswith("FAT") and size <= info["csize"]:
                     cid = item.get("cluster", 0)
                     payload = disk.cluster(cid, info["data_lba"], info["spc"], info["bps"])[:size]
                     chain = [cid]
+                    method = "fat-single"
                     log.info("Method: FAT single cluster")
                 elif fs.startswith("FAT") and size > info["csize"]:
                     j_payload, j_chain, j_status = joint_res.get(owner, (b"", [], "miss"))
                     if j_status in ("ok", "joint") and j_payload:
                         payload, chain = j_payload, j_chain
+                        method = "joint" if j_status == "joint" else "solver"
                         tag = "FAT joint conflict-aware solver" if j_status == "joint" else "FAT ML-guided solver"
                         log.info(f"Method: {tag} ({solver.runs(chain)} runs)")
                     else:
                         locked = {c: o for c, o in claimed.items() if o != owner and c != item.get("cluster", 0)}
                         seed = j_chain if j_chain and len(j_chain) > 1 else None
+                        method = "llm"
                         log.info("Method: FAT multi clusters")
                         payload, chain = recover(disk, item, info, bot, log, locked=locked, seed_chain=seed)
                         if not chain or not payload:
@@ -554,6 +563,7 @@ def run(img):
                         claimed[c] = owner
                     state.update(name, "partial", chain=salvaged["slots"])
                     partials.append(res)
+                    proofs.append(proof.entry(disk, info, item, res, "salvage", status="partial", slots=salvaged["slots"], out_root=out_root))
                     pct = salvaged["recovery_rate"] * 100.0
                     log.info(f"[~] PARTIAL SALVAGE: {salvaged['recovered_bytes']}/{size} bytes ({pct:.1f}%), gaps={salvaged['gap_slots']}")
                     log.info(f"Saved -> {res['path']}")
@@ -584,6 +594,7 @@ def run(img):
                 state.update(name, "done", chain=chain)
                 preport["recovered_count"] += 1
                 results.append(res)
+                proofs.append(proof.entry(disk, info, item, res, method, status="complete", chain=chain, verification=meta, out_root=out_root))
                 recovered += 1
                 log.info(f"Saved -> {res['path']}")
                 log.info(f"SHA-256: {res['sha256']}")
@@ -591,6 +602,8 @@ def run(img):
 
             report(img, reports, results, out_root=out_root, partials=partials)
 
+        proof_path = proof.write(img, proofs, out_root)
+        log.info(f"[+] Proof certificate saved -> {proof_path}")
         log.info("=== MISSION COMPLETE ===")
         log.info(f"[+] Done. Files recovered: {recovered} / {deleted_total}")
         if partials:
