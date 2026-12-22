@@ -231,7 +231,7 @@ def measure(buf, kind):
     return None, kind
 
 
-def carve(disk, chunk=1048576, limit=100):
+def carve(disk, chunk=1048576, limit=None):
     # Pass 1 binary signatures
     total = disk.size()
     files = []
@@ -248,7 +248,7 @@ def carve(disk, chunk=1048576, limit=100):
         (b"%PDF-", "pdf")
     ]
 
-    while pos < total and len(files) < limit:
+    while pos < total and (limit is None or len(files) < limit):
         covered = [e for s, e in ranges if s <= pos < e]
         if covered:
             pos = max(covered)
@@ -259,7 +259,7 @@ def carve(disk, chunk=1048576, limit=100):
             break
 
         cursor = 0
-        while cursor < min(len(buf), chunk) and len(files) < limit:
+        while cursor < min(len(buf), chunk) and (limit is None or len(files) < limit):
             hit = -1
             kind = None
             for sig, stype in sigs:
@@ -311,7 +311,7 @@ def carve(disk, chunk=1048576, limit=100):
     # Pass 2 contiguous text
     csize = 4096
     off = 0
-    while off < total and len(files) < limit:
+    while off < total and (limit is None or len(files) < limit):
         if any(s <= off < e for s, e in ranges):
             off += csize
             continue

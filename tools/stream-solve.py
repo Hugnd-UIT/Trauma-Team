@@ -349,17 +349,38 @@ def solutions(disk, info, item, locked=None, max_sols=4, max_nodes=250, max_seco
     deadline = time.monotonic() + max_seconds
     is_jpg = kind in JPG_LANGS
 
+    # Check contiguous run
+    cont_sol = None
+    cont = extend(disk, info, [start], size, needed, kind, locked)
+    if len(cont) == needed:
+        ok_c, pay_c, _ = _check(disk, info, cont, size, needed, kind)
+        if ok_c:
+            q_c = quality(disk, info, cont, kind)
+            if kind in validator.BINARY_LANGS or q_c >= 0.45:
+                if max_sols == 1:
+                    return [(q_c, pay_c, cont)], cont
+                cont_sol = (q_c + 0.15, pay_c, cont)
+
     # Beam search text
     if (kind in validator.CODE_LANGS or kind == "txt") and needed <= 32:
         sols, best = _beam(disk, info, start, size, needed, kind, locked, deadline, max_sols=max_sols)
+        if cont_sol is not None:
+            sols = [cont_sol] + [s for s in sols if s[2] != cont_sol[2]]
+            return sols[:max_sols], cont_sol[2]
         if sols:
             return sols, best
 
     # Branch small files
     if needed <= 24 and (is_jpg or max_sols > 1):
         sols, best = _dfs(disk, info, start, size, needed, kind, locked, False, max_nodes * 2, deadline, max_sols=max_sols, pick_smooth=is_jpg)
+        if cont_sol is not None:
+            sols = [cont_sol] + [s for s in sols if s[2] != cont_sol[2]]
+            return sols[:max_sols], cont_sol[2]
         if sols:
             return sols, best
+
+    if cont_sol is not None:
+        return [cont_sol], cont_sol[2]
 
     sols, best = _dfs(disk, info, start, size, needed, kind, locked, True, max_nodes, deadline, max_sols=max_sols, pick_smooth=is_jpg)
     if sols:

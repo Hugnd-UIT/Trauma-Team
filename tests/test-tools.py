@@ -448,6 +448,33 @@ class TestTools(unittest.TestCase):
         self.assertTrue(checks_p[0]["proven"])
         self.assertEqual(checks_p[0]["status"], "partial")
 
+        ok_unk, _ = file_valid.validate(b"random bytes", "code")
+        self.assertFalse(ok_unk)
+        ok_raw, _, meta_raw = file_valid.verify(b"random bytes", "raw")
+        self.assertTrue(ok_raw)
+        self.assertEqual(meta_raw["confidence"], 0.0)
+
+        import json
+        with open(jpfile, "r", encoding="utf-8") as f:
+            pdoc = json.load(f)
+        pdoc["files"].append(dict(pdoc["files"][0]))
+        ov_path = os.path.join(jroot, "proof_overlap.json")
+        with open(ov_path, "w", encoding="utf-8") as f:
+            json.dump(pdoc, f)
+        ok_ov, checks_ov = verifier.verify(jimg, ov_path)
+        self.assertFalse(ok_ov)
+        self.assertIn("Overlapping", checks_ov[1]["reason"])
+
+        with open(jpfile, "r", encoding="utf-8") as f:
+            pdoc2 = json.load(f)
+        pdoc2["files"][0]["extents"] = [{"type": "gap", "length": pdoc2["files"][0]["size"]}]
+        gap_path = os.path.join(jroot, "proof_allgap.json")
+        with open(gap_path, "w", encoding="utf-8") as f:
+            json.dump(pdoc2, f)
+        ok_gap, checks_gap = verifier.verify(jimg, gap_path)
+        self.assertFalse(ok_gap)
+        self.assertIn("Zero disk-backed", checks_gap[0]["reason"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

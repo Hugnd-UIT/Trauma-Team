@@ -18,12 +18,20 @@ def digest(path):
     return h.hexdigest(), total
 
 
+def _overlap(ranges, start, end):
+    # Check interval overlap
+    for s, e, owner in ranges:
+        if start < e and end > s:
+            return owner
+    return None
+
+
 def verify(img, proof_path):
     # Verify proof certificate
     with open(proof_path, "r", encoding="utf-8") as f:
         doc = json.load(f)
 
-    proof_dir = os.path.dirname(os.path.abspath(proof_path))
+    proof_dir = os.path.realpath(os.path.dirname(os.path.abspath(proof_path)))
     img_sha, img_size = digest(img)
     if img_sha != doc.get("image_sha256") or img_size != doc.get("image_size"):
         return False, [{
@@ -34,6 +42,7 @@ def verify(img, proof_path):
 
     checks = []
     all_ok = True
+    global_ranges = []
 
     with open(img, "rb") as disk:
         for entry in doc.get("files", []):
@@ -44,16 +53,25 @@ def verify(img, proof_path):
             exts = entry.get("extents", [])
 
             out_path = entry.get("output_path", "")
-            if not os.path.isabs(out_path):
-                cand = os.path.join(proof_dir, out_path)
-                out_path = cand if os.path.exists(cand) else out_path
+            if not out_path:
+                all_ok = False
+                checks.append({"name": name, "proven": False, "reason": "Missing output path"})
+                continue
 
-            if not os.path.exists(out_path):
+            if not os.path.isabs(out_path):
+                out_path = os.path.join(proof_dir, out_path)
+            real_out = os.path.realpath(out_path)
+            if os.path.commonpath([proof_dir, real_out]) != proof_dir:
+                all_ok = False
+                checks.append({"name": name, "proven": False, "reason": "Output path escapes proof directory"})
+                continue
+
+            if not os.path.exists(real_out):
                 all_ok = False
                 checks.append({"name": name, "proven": False, "reason": f"Missing output file: {out_path}"})
                 continue
 
-            file_sha, file_size = digest(out_path)
+            file_sha, file_size = digest(real_out)
             if file_size != expected_size or file_sha != expected_sha:
                 all_ok = False
                 checks.append({"name": name, "proven": False, "reason": "Recovered file tampered or hash mismatch"})
@@ -68,11 +86,16 @@ def verify(img, proof_path):
             h = hashlib.sha256()
             recon_len = 0
             disk_bytes = 0
+            file_ranges = []
             err = None
 
             for ext in exts:
                 etype = ext.get("type", "disk")
                 length = ext.get("length", 0)
+                if not isinstance(length, int) or length <= 0:
+                    err = f"Invalid extent length: {length}"
+                    break
+
                 if etype == "gap":
                     if status != "partial":
                         err = "Gap extent not allowed in complete proof"
@@ -81,23 +104,40 @@ def verify(img, proof_path):
                     recon_len += length
                 elif etype == "disk":
                     off = ext.get("offset", -1)
-                    if off < 0 or off + length > img_size:
+                    ext_sha = ext.get("sha256", "")
+                    if not isinstance(off, int) or off < 0 or off + length > img_size:
                         err = f"Disk extent out of bounds {off}..{off + length}"
                         break
+                    if not ext_sha:
+                        err = f"Missing extent sha256 at offset {off}"
+                        break
+                    hit_self = _overlap(file_ranges, off, off + length)
+                    if hit_self:
+                        err = f"Duplicate intra-file extent at offset {off}"
+                        break
+                    hit_other = _overlap(global_ranges, off, off + length)
+                    if hit_other:
+                        err = f"Overlapping disk extent at offset {off} shared with {hit_other}"
+                        break
+
                     disk.seek(off)
                     chunk = disk.read(length)
                     if len(chunk) != length:
                         err = f"Short disk read at offset {off}"
                         break
-                    if ext.get("sha256") and hashlib.sha256(chunk).hexdigest() != ext["sha256"]:
+                    if hashlib.sha256(chunk).hexdigest() != ext_sha:
                         err = f"Extent hash mismatch at offset {off}"
                         break
                     h.update(chunk)
                     recon_len += length
                     disk_bytes += length
+                    file_ranges.append((off, off + length, name))
                 else:
                     err = f"Unknown extent type: {etype}"
                     break
+
+            if not err and expected_size > 0 and disk_bytes == 0:
+                err = "Zero disk-backed bytes in proof"
 
             if err:
                 all_ok = False
@@ -110,6 +150,7 @@ def verify(img, proof_path):
                 checks.append({"name": name, "proven": False, "reason": "Reconstructed disk bytes do not match recovered file"})
                 continue
 
+            global_ranges.extend(file_ranges)
             rate = (disk_bytes / expected_size * 100.0) if expected_size > 0 else 100.0
             checks.append({
                 "name": name,
@@ -136,11 +177,11 @@ def main():
     for c in checks:
         if c["proven"]:
             tag = "100% disk-backed" if c["status"] == "complete" else f"partial {c['rate']:.1f}% disk-backed, 0 fabricated"
-            print(f"[PROVEN]   {c['name']} - {c['size']} B - {tag} - sha256={c['sha256'][:16]}...")
+            print(f"[PROVENANCE VERIFIED] {c['name']} - {c['size']} B - {tag} - sha256={c['sha256'][:16]}...")
         else:
-            print(f"[TAMPERED] {c['name']}: {c['reason']}")
+            print(f"[TAMPERED]            {c['name']}: {c['reason']}")
 
-    print(f"\nSummary: {proven} / {len(checks)} PROVEN")
+    print(f"\nSummary: {proven} / {len(checks)} PROVENANCE VERIFIED")
     sys.exit(0 if ok else 1)
 
 

@@ -1,25 +1,4 @@
 from . import prompt
-from . import state
-
-
-def trim(text, limit=1200):
-    if not text:
-        return ""
-    raw = str(text)
-    if len(raw) > limit:
-        return raw[:limit] + "\n...[truncated]"
-    return raw
-
-
-def prune(seen):
-    # Filter rejected candidates
-    kept = []
-    for entry in state.history:
-        cid = entry.get("detail", {}).get("candidate")
-        if cid and cid in seen and entry.get("result") == "reject":
-            continue
-        kept.append(entry)
-    state.history = kept
 
 
 def window(messages, turns=6):

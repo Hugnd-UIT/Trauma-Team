@@ -1,5 +1,3 @@
-import json
-
 tree = {}
 done = []
 failed = []
@@ -21,9 +19,9 @@ def init(image="", fs=""):
     token_out = 0
 
 
-def record(step, action, detail, result):
+def record(step, action, detail, result, blocked=False):
     # Append turn entry
-    history.append({"step": step, "action": action, "detail": detail, "result": result})
+    history.append({"step": step, "action": action, "detail": detail, "result": result, "blocked": blocked})
 
 
 def update(name, status, chain=None):
@@ -50,23 +48,3 @@ def token(in_cnt, out_cnt):
     global token_in, token_out
     token_in += in_cnt
     token_out += out_cnt
-
-
-def view():
-    return "\n".join([
-        f"FS: {tree.get('fs', 'Unknown')} | Target: {tree.get('image', 'None')}",
-        f"Done: {', '.join(done) or 'None'}",
-        f"Failed: {', '.join(failed) or 'None'}",
-        f"Tokens: {token_in} in / {token_out} out"
-    ])
-
-
-def dump():
-    return json.dumps({
-        "tree": tree,
-        "facts": facts,
-        "done": done,
-        "failed": failed,
-        "token_in": token_in,
-        "token_out": token_out
-    }, indent=2)

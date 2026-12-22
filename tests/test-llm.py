@@ -31,8 +31,11 @@ class TestLLM(unittest.TestCase):
 
     def test_state_lifecycle(self):
         self.assertEqual(len(state.history), 0)
-        state.record(step=1, action="seam", detail={"cluster": 12}, result="accept")
-        self.assertEqual(len(state.history), 1)
+        state.record(step=1, action="seam", detail={"cluster": 12}, result="accept", blocked=False)
+        state.record(step=2, action="file_valid", detail={"chain": [12, 99]}, result="INVALID", blocked=True)
+        self.assertEqual(len(state.history), 2)
+        self.assertFalse(state.history[0]["blocked"])
+        self.assertTrue(state.history[1]["blocked"])
 
         state.update("server.c", "done", chain=[12, 15, 18])
         self.assertIn("server.c", state.done)
@@ -43,17 +46,18 @@ class TestLLM(unittest.TestCase):
         self.assertEqual(state.token_out, 40)
 
     def test_context_management(self):
-        sample_short = "short text"
-        self.assertEqual(context.trim(sample_short, limit=50), sample_short)
+        msgs = context.build("recover file")
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(msgs[0]["role"], "system")
+        self.assertEqual(msgs[1]["role"], "user")
 
-        sample_long = "B" * 300
-        trimmed_result = context.trim(sample_long, limit=50)
-        self.assertTrue(trimmed_result.endswith("...[truncated]"))
-
-        state.record(step=2, action="seam", detail={"candidate": 99}, result="reject")
-        self.assertEqual(len(state.history), 1)
-        context.prune(seen=[99])
-        self.assertEqual(len(state.history), 0)
+        long_msgs = list(msgs)
+        for i in range(10):
+            long_msgs.append({"role": "assistant", "content": f"a{i}"})
+            long_msgs.append({"role": "user", "content": f"u{i}"})
+        slid = context.window(long_msgs, turns=3)
+        self.assertEqual(slid[0]["role"], "system")
+        self.assertEqual(len(slid), 7)
 
     def test_llm_initialization(self):
         bot = LLM(model="test-model")

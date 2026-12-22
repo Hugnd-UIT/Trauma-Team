@@ -203,10 +203,7 @@ def run_llm_mode(img, use_ml):
                     turns += len(state.history)
                     tok_in += state.token_in
                     tok_out += state.token_out
-                    for h in state.history:
-                        rtxt = str(h.get("result", ""))
-                        if any(k in rtxt for k in ("INVALID", "Validation failed", "Validation warning")):
-                            blocks += 1
+                    blocks += sum(1 for h in state.history if h.get("blocked"))
                     if pay and ch and validator.verify(pay, lang)[0]:
                         if not name_is_dfr(img) or dfr_contiguous_ok(pay, it["name"]):
                             rec += 1
@@ -249,6 +246,16 @@ def m4_load(img):
         m = re.search(r"Summary:\s*(\d+)\s*/\s*(\d+)\s*PROVEN", vp.stdout)
         if m:
             proven, ptot = int(m.group(1)), int(m.group(2))
+    # Uniform ground-truth check for NIST DFR text files
+    if name_is_dfr(img):
+        gt_rec = 0
+        for rf in info.get("recovered_files", []):
+            rpath = rf.get("path", "")
+            if os.path.exists(rpath):
+                pay = open(rpath, "rb").read()
+                if dfr_contiguous_ok(pay, os.path.basename(rpath)):
+                    gt_rec += 1
+        rec = gt_rec
     return {"deleted": deleted, "recovered": rec, "partial": part, "proven": proven, "proof_total": ptot}
 
 

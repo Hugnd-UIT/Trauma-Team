@@ -659,6 +659,8 @@ def validate(content, lang):
         return txt(raw, complete=True)
     if kind in ("raw", ""):
         return (True, None) if raw else (False, "Empty payload")
+    if kind not in CODE_LANGS:
+        return False, f"Unsupported format: {kind}"
 
     text = raw.decode("utf-8", errors="ignore").rstrip("\x00")
     return code(text, kind, complete=True)
@@ -699,7 +701,7 @@ def verify(content, lang):
     elif kind == "txt":
         meta = {"confidence": 0.7, "oracle": "utf8-text", "checks": ["utf8-decode", "no-binary-controls"]}
     else:
-        meta = {"confidence": 0.6, "oracle": "raw-binary", "checks": ["non-empty"]}
+        meta = {"confidence": 0.0, "oracle": "unverified-raw", "checks": ["non-empty-only"]}
 
     return True, None, meta
 

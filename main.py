@@ -163,7 +163,7 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
     needed = (size + csize - 1) // csize
     start = item["cluster"]
     name = item["name"]
-    lang = item.get("lang") or "code"
+    lang = item.get("lang") or "raw"
     locked = locked or {}
     rejected = {}
 
@@ -226,6 +226,7 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
         log.info(f"Action: {tool}: {json.dumps(args)}")
 
         # Execute selected tool
+        blocked = False
         if tool in ("hex_search", "search_hex", "search"):
             exclude = set(locked) | rejected.get(chain[-1], set())
             obs = searcher.execute(disk, info, args, chain=chain, lang=lang, exclude=exclude) + alert
@@ -252,6 +253,7 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
                     if " is VALID" in res and "INVALID" not in res:
                         obs += f"\nValidation check: cluster {cid} connects cleanly with chain {display(chain)}. To confirm, call file_valid with chain {display(chain + [cid])}."
                     else:
+                        blocked = True
                         rejected.setdefault(chain[-1], set()).add(cid)
                         obs += f"\nValidation warning: cluster {cid} failed syntax verification: {res}"
 
@@ -276,6 +278,8 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
                         log.info(f"Observation: Chain backtracked from {prev_len} clusters to {label}")
                         obs += f"\nBacktrack confirmed: chain restored to {label}. Continue searching from this checkpoint."
             else:
+                if not obs.startswith("Error:"):
+                    blocked = True
                 cand = validator.parse(args, fallback=chain)
                 if not obs.startswith("Error:") and len(cand) > len(chain) and cand[:len(chain)] == chain:
                     bad_c = cand[len(chain)]
@@ -310,6 +314,7 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
                     return payload, chain
                 arg_lbl = f"{display(cand)} total={len(cand)}/{needed}" if len(cand) > 40 else str(cand)
                 cur_lbl = f"{display(chain)} total={len(chain)}/{needed}" if len(chain) > 40 else str(chain)
+                blocked = True
                 obs = f"Validation failed for export: {err}. Submitted chain {arg_lbl} is invalid. Current valid chain remains {cur_lbl}. Backtrack to remove invalid clusters and continue searching."
                 log.info(f"Observation: {obs}")
 
@@ -320,7 +325,7 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
             obs += alert
 
         # Slide context window
-        state.record(step, tool, args, obs[:150])
+        state.record(step, tool, args, obs[:150], blocked=blocked)
         log.info(f"Observation: {obs}")
 
         label = f"{display(chain)} total={len(chain)}/{needed} tail={chain[-1]}" if len(chain) > 40 else str(chain)
@@ -591,7 +596,10 @@ def run(img):
                     report(img, reports, results, out_root=out_root, partials=partials)
                     continue
 
-                log.info(f"[+] Done. Verified: PASSED 100% - {lang} - {meta['oracle']} confidence={meta['confidence']:.2f}")
+                if meta["confidence"] > 0.0:
+                    log.info(f"[+] Done. Verified: PASSED 100% - {lang} - {meta['oracle']} confidence={meta['confidence']:.2f}")
+                else:
+                    log.info(f"[~] Done. Unverified raw binary - {lang} - {meta['oracle']} confidence=0.00")
                 res = exporter.save(payload, name, size=size, out_dir=rec_dir, chain=chain)
                 res["partition"] = label
                 res["fs"] = fs
