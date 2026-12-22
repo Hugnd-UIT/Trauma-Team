@@ -23,6 +23,7 @@ venv/
 *.bin
 *.raw
 dftt/
+benchmark/dataset/
 
 # Runtime Outputs & Recovered Files
 outputs/

@@ -171,6 +171,14 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
     if not first or not any(first):
         log.info(f"Starting cluster {start} is zeroed out. Skipping.")
         return b"", []
+    ok_h, err_h = validator.cluster_ok(first, lang, is_last=False)
+    if not ok_h:
+        log.info(f"Starting cluster {start} invalid: {err_h}. Skipping to salvage.")
+        return b"", []
+    ok_p, err_p = validator.partial(first, lang)
+    if not ok_p:
+        log.info(f"Starting cluster {start} header corrupted: {err_p}. Skipping to salvage.")
+        return b"", []
 
     state.history = []
     chain = list(seed_chain) if (seed_chain and seed_chain[0] == start) else [start]
@@ -179,7 +187,7 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
     messages = context.build(user)
 
     step = 0
-    limit = max(25, needed * 4)
+    limit = min(40, max(25, needed * 2))
     recent = []
 
     # Run ReAct loop
