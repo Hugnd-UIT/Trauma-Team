@@ -19,6 +19,7 @@ def digest(path):
                 break
             h.update(buf)
             total += len(buf)
+
     return h.hexdigest(), total
 
 
@@ -96,6 +97,7 @@ def extents(disk, info, item, chain=None, slots=None):
                     g_idxs.append(i)
                     gap_len += min(csize, max(0, size - i * csize))
                     i += 1
+
                 if gap_len > 0:
                     out.append({"type": "gap", "slots": g_idxs, "length": gap_len})
             else:
@@ -107,9 +109,11 @@ def extents(disk, info, item, chain=None, slots=None):
                     prev_c = slots[i]
                     run_len += min(csize, max(0, size - i * csize))
                     i += 1
+
                 rel_off = (data_lba + (start_c - 2) * spc) * bps
                 if run_len > 0:
                     out.append(_slice(disk, rel_off, run_len))
+
         return out
 
     if item.get("carved") and item.get("offset") is not None:
@@ -127,6 +131,7 @@ def extents(disk, info, item, chain=None, slots=None):
             take = min(rem, rlen * csize)
             out.append(_slice(disk, lcn * csize, take))
             rem -= take
+
         return out
 
     if fs.startswith("FAT") and chain:
@@ -144,6 +149,7 @@ def extents(disk, info, item, chain=None, slots=None):
             out.append(_slice(disk, rel_off, take))
             rem -= take
             i += cnt
+
         return out
 
     return []

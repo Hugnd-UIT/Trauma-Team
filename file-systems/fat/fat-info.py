@@ -33,6 +33,7 @@ def chain(disk, info, start, limit=None):
         out.append(cur)
         if limit and len(out) >= limit:
             break
+
         if fs == "FAT32":
             off = fat_off + cur * 4
             if off + 4 > disk.size():
@@ -54,9 +55,11 @@ def chain(disk, info, start, limit=None):
             eoc = 0x0FF8
         else:
             break
+
         if nxt >= eoc or nxt < 2:
             break
         cur = nxt
+
     return out
 
 
@@ -85,7 +88,9 @@ def scan(disk, info):
                 sub = disk.cluster(cid, data_lba, spc, bps)
                 if sub:
                     queue.append((sub, f"/sdet_{cid}", True))
+
             continue
+
         raw, parent, parent_del = queue.pop(0)
         parts = []
 

@@ -22,6 +22,7 @@ def runs(raw, start, end):
         pos += osize
         lcn += roff
         out.append((rlen, lcn))
+
     return out
 
 
@@ -39,6 +40,7 @@ def record(rec, idx=0):
             soff = i * 512 - 2
             if soff + 2 <= len(buf) and buf[soff:soff + 2] == usn:
                 buf[soff:soff + 2] = rec[usa_off + i * 2:usa_off + (i + 1) * 2]
+
         rec = bytes(buf)
 
     flags = struct.unpack_from("<H", rec, 0x16)[0]
@@ -136,6 +138,7 @@ def carve(disk, info=None, chunk=1048576, limit=2000):
                     item["path"] = "/" + item["name"]
                     files.append(item)
                     rid += 1
+
             idx += 4
 
         pos += chunk
@@ -178,7 +181,9 @@ def scan(disk, info, limit=None):
                     item["mft_offset"] = run_off + off
                     nodes[idx] = item
                     files.append(item)
+
                 idx += 1
+
             if idx >= max_recs:
                 break
     elif mft_off < disk.size():
@@ -193,6 +198,7 @@ def scan(disk, info, limit=None):
                 if empty > 512:
                     break
                 continue
+
             empty = 0
             item = record(rec, idx)
             if item:
@@ -231,6 +237,7 @@ def scan(disk, info, limit=None):
             parts.insert(0, parent["name"])
             pid = parent["parent_id"]
             depth += 1
+
         item["path"] = "/" + "/".join(parts)
 
     return files

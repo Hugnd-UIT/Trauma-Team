@@ -162,6 +162,7 @@ def _candidates(disk, info, chain, size, needed, kind, locked, radius, with_scor
             ok, _ = validator.validate(cand_payload, kind)
         else:
             ok, _ = validator.partial(cand_payload, kind)
+
         if ok:
             valid.append((cid, scores.get(cid, 0.5)) if with_scores else cid)
             if len(valid) >= (8 if len(chain) < 64 else 4):
@@ -251,11 +252,13 @@ def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, dea
                         rank_key = (-1e9, -1e9, q)
                 else:
                     rank_key = (q, -runs(cur))
+
                 sols.append((rank_key, q, payload, list(cur)))
                 if len(sols) == 1:
                     sol_deadline = min(deadline, time.monotonic() + (8.0 if pick_smooth else 3.0))
                 if len(sols) >= max(max_sols, 8 if pick_smooth else max_sols):
                     break
+
             continue
 
         key = tuple(cur)
@@ -268,6 +271,7 @@ def _dfs(disk, info, start, size, needed, kind, locked, use_runs, max_nodes, dea
             cands = _candidates(disk, info, cur, size, needed, kind, locked, radius=rad)
             if cands:
                 break
+
         if not cands:
             seen_dead.add(key)
             continue
@@ -296,6 +300,7 @@ def _beam(disk, info, start, size, needed, kind, locked, deadline, max_sols=4, w
         for score_acc, ch in beams:
             if len(ch) > len(best):
                 best = list(ch)
+
             if len(ch) == needed:
                 tch = tuple(ch)
                 if tch not in seen_sols:
@@ -303,6 +308,7 @@ def _beam(disk, info, start, size, needed, kind, locked, deadline, max_sols=4, w
                     if ok:
                         seen_sols.add(tch)
                         sols.append((score_acc / max(1, needed - 1), payload, list(ch)))
+
                 continue
 
             cands = []
@@ -458,11 +464,13 @@ def joint(disk, info, targets, active_locked, max_sols=4):
         rem = len(order) - idx
         if cnt + rem < best_obj[0] or steps[0] > 4000:
             return
+
         if idx == len(order):
             obj = (cnt, total_q)
             if obj > best_obj:
                 best_obj = obj
                 best_pick = dict(cur_pick)
+
             return
 
         steps[0] += 1
@@ -475,6 +483,7 @@ def joint(disk, info, targets, active_locked, max_sols=4):
                 cur_pick[owner] = (r_idx, q, payload, chain)
                 assign(idx + 1, used | cset, cur_pick, cnt + 1, total_q + q)
                 del cur_pick[owner]
+
         if not tried or cnt + rem - 1 >= best_obj[0]:
             assign(idx + 1, used, cur_pick, cnt, total_q)
 
@@ -560,6 +569,7 @@ def _anchor(disk, info, start, needed, size, kind, head, locked):
         if not is_bin and head and ml < 0.25 and dist > 4:
             return None
         return cid
+
     if head and ml >= 0.45:
         return cid
 
@@ -602,10 +612,12 @@ def salvage(disk, info, item, locked=None):
             prefix = _read(disk, info, head, size)
             if not validator.partial(prefix + raw, kind)[0]:
                 break
+
             if not is_bin:
                 win = b"".join(disk.cluster(c, data_lba, spc, bps) for c in head[-3:])
                 if scorer.score(win, raw, kind) < fwd_th:
                     break
+
             head.append(nxt)
 
     # Walk backward suffix
@@ -672,4 +684,5 @@ def runs(chain):
     for i in range(1, len(chain)):
         if chain[i] != chain[i - 1] + 1:
             count += 1
+
     return count

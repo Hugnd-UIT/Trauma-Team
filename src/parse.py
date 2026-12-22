@@ -39,6 +39,7 @@ def mbr(raw):
             "sectors": sectors,
             "scheme": "MBR"
         })
+
     return parts
 
 
@@ -77,6 +78,7 @@ def gpt(disk, lba=1, scheme="GPT"):
             "scheme": scheme
         })
         idx += 1
+
     return parts
 
 
@@ -91,6 +93,7 @@ def scan(disk):
         for p in parts:
             sec = disk.read(p["start_lba"] * 512, 512)
             p["fs"] = detect.parse(sec).get("fs", "UNKNOWN")
+
         return parts
 
     parts = mbr(sec0)
@@ -101,6 +104,7 @@ def scan(disk):
             if fs == "UNKNOWN" and p["type_byte"] in MBR_TYPES:
                 fs = MBR_TYPES[p["type_byte"]]
             p["fs"] = fs
+
         return parts
 
     # Check raw volume
@@ -122,6 +126,7 @@ def scan(disk):
             for p in parts:
                 sec = disk.read(p["start_lba"] * 512, 512)
                 p["fs"] = detect.parse(sec).get("fs", "UNKNOWN")
+
             return parts
 
     # Scan wiped MBR
@@ -137,6 +142,7 @@ def scan(disk):
         buf = disk.read(pos, min(chunk, scan_bytes - pos))
         if not buf or len(buf) < 512:
             break
+
         for off in range(0, len(buf) - 511, 512):
             lba = (pos + off) // 512
             if lba < skip_until:
@@ -164,6 +170,7 @@ def scan(disk):
                 "scheme": "RECOVERED"
             })
             skip_until = lba + psecs
+
         pos += chunk
 
     if found:

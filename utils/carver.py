@@ -14,6 +14,7 @@ def png(raw, start=0):
         pos += 8 + length + 4
         if ctype == b"IEND":
             return pos - start
+
     return None
 
 
@@ -61,6 +62,7 @@ def jpg(raw, start=0):
                 else:
                     pos = nxt
                     break
+
     return None
 
 
@@ -82,6 +84,7 @@ def zip_size(raw, start=0):
         ext = "pptx"
     elif b"xl/workbook.xml" in sniff or b"xl/" in sniff:
         ext = "xlsx"
+
     return total, ext
 
 
@@ -147,6 +150,7 @@ def ole(raw, start=0):
         ext = "ppt"
     elif b"W\x00o\x00r\x00d\x00D\x00o\x00c\x00u\x00m\x00e\x00n\x00t" in sniff:
         ext = "doc"
+
     return size, ext
 
 
@@ -193,6 +197,7 @@ def classify(text):
         ok, _ = validator.validate(text.encode("utf-8", errors="ignore"), "json")
         if ok:
             return "json"
+
     if "package main" in head or ("func " in head and "struct {" in head):
         return "go"
     if "impl " in head and "fn " in head:
@@ -335,6 +340,7 @@ def carve(disk, chunk=1048576, limit=None):
                 cur += csize
                 if len(sblk) < len(blk):
                     break
+
             if parts:
                 payload = b"".join(parts).rstrip(b"\x00")
                 if len(payload) >= 128:
@@ -358,6 +364,7 @@ def carve(disk, chunk=1048576, limit=None):
                         idx += 1
                         off = cur
                         continue
+
         off += csize
 
     return files

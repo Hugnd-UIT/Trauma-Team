@@ -51,6 +51,7 @@ def detect(disk, info, items):
                 if lcn < 0 or (max_c and lcn + rlen > max_c):
                     issues.append({"type": "bad_cluster", "severity": "high", "target": target, "detail": f"Data run LCN {lcn}..{lcn + rlen - 1} out of bounds"})
                     continue
+
                 for c in range(lcn, lcn + rlen):
                     prev = owners.get(c)
                     if prev and prev != target:
@@ -93,6 +94,7 @@ def detect(disk, info, items):
                         kind = "dir_loop" if it.get("is_dir") else "cross_link"
                         issues.append({"type": kind, "severity": "high", "target": target, "detail": f"FAT cluster loop at cluster {cur}"})
                         break
+
                     seen.add(cur)
                     chain.append(cur)
                     if fs == "FAT32":
@@ -105,6 +107,7 @@ def detect(disk, info, items):
                         off = fat_off + (cur * 3) // 2
                         val = struct.unpack_from("<H", disk.read(off, 2))[0] if off + 2 <= total else eoc_val
                         nxt = (val >> 4) if (cur & 1) else (val & 0x0FFF)
+
                     if nxt == bad_val:
                         issues.append({"type": "bad_cluster", "severity": "high", "target": target, "detail": f"Points to BAD cluster {cur}"})
                         break

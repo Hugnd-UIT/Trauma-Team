@@ -13,6 +13,7 @@ def hexview(raw, limit=512):
         hex_str = " ".join(f"{b:02x}" for b in chunk)
         asc_str = "".join(chr(b) if 32 <= b <= 126 else "." for b in chunk)
         lines.append(f"{off:04x}: {hex_str:<48}  |{asc_str}|")
+
     return "\n".join(lines)
 
 
@@ -27,6 +28,7 @@ def execute(disk, info, args, target_size=None, fallback=None, lang="code"):
         count = int(args.get("count", args.get("clusters", 1)))
     except Exception:
         count = 1
+
     count = max(1, min(count, len(chain)))
 
     # Select target slice
@@ -39,6 +41,7 @@ def execute(disk, info, args, target_size=None, fallback=None, lang="code"):
             start_c, end_c = int(s_raw), int(e_raw)
         except Exception:
             start_c, end_c = chain[0], chain[-1]
+
         if start_c in chain and end_c in chain:
             s_idx, e_idx = chain.index(start_c), chain.index(end_c)
             picked = chain[s_idx:e_idx + 1] if s_idx <= e_idx else chain[e_idx:s_idx + 1]

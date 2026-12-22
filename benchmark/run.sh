@@ -374,6 +374,21 @@ for name in sys.argv[1:]:
     partial = info.get("partial_count", 0)
     fs_list = sorted({p.get("fs", {}).get("fs", "UNKNOWN") for p in parts})
 
+    if name.startswith("dfr-"):
+        gt_rec = 0
+        for rf in info.get("recovered_files", []):
+            rp = rf.get("path", "")
+            if os.path.exists(rp):
+                pay = open(rp, "rb").read()
+                if b"Empty Sector" not in pay and len(pay) >= 512:
+                    secs = [pay[i:i + 512] for i in range(0, len(pay), 512)]
+                    tail = os.path.basename(rp).lstrip("_").upper()
+                    fnames = [m.group(1).decode("ascii", errors="ignore") for s in secs for m in [re.search(rb"(?:File|file)\s+(\S+)\s+path", s[:80])] if m]
+                    blks = [int(m.group(1)) for s in secs for m in [re.search(rb"Block\s+(\d+)", s[:80])] if m]
+                    if len(fnames) == len(secs) and all(fn.upper().endswith(tail) for fn in fnames) and blks == list(range(1, len(secs))):
+                        gt_rec += 1
+        recovered = gt_rec
+
     proven, proof_total, proof_ok = 0, proof.get("file_count", 0), False
     if os.path.exists(proof_path):
         vp = subprocess.run([sys.executable, "verify.py", img, proof_path], capture_output=True, text=True)

@@ -15,6 +15,7 @@ def digest(path):
                 break
             h.update(buf)
             total += len(buf)
+
     return h.hexdigest(), total
 
 
@@ -23,6 +24,7 @@ def _overlap(ranges, start, end):
     for s, e, owner in ranges:
         if start < e and end > s:
             return owner
+
     return None
 
 

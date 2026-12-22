@@ -6,9 +6,7 @@ project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
-from agent import prompt
-from agent import state
-from agent import context
+from agent import prompt, state, context
 from agent.llm import LLM
 
 
@@ -17,7 +15,7 @@ class TestLLM(unittest.TestCase):
     def setUp(self):
         state.init(image="test.img", fs="FAT32")
 
-    def test_prompt_templates_and_schema(self):
+    def test_agent_and_llm(self):
         self.assertTrue(len(prompt.SYSTEM) > 0)
         self.assertTrue(len(prompt.USER) > 0)
         self.assertTrue(len(prompt.COMPACT) > 0)
@@ -29,7 +27,6 @@ class TestLLM(unittest.TestCase):
         self.assertNotIn("(", prompt.USER)
         self.assertNotIn(")", prompt.USER)
 
-    def test_state_lifecycle(self):
         self.assertEqual(len(state.history), 0)
         state.record(step=1, action="seam", detail={"cluster": 12}, result="accept", blocked=False)
         state.record(step=2, action="file_valid", detail={"chain": [12, 99]}, result="INVALID", blocked=True)
@@ -45,7 +42,6 @@ class TestLLM(unittest.TestCase):
         self.assertEqual(state.token_in, 120)
         self.assertEqual(state.token_out, 40)
 
-    def test_context_management(self):
         msgs = context.build("recover file")
         self.assertEqual(len(msgs), 2)
         self.assertEqual(msgs[0]["role"], "system")
@@ -59,7 +55,6 @@ class TestLLM(unittest.TestCase):
         self.assertEqual(slid[0]["role"], "system")
         self.assertEqual(len(slid), 7)
 
-    def test_llm_initialization(self):
         bot = LLM(model="test-model")
         self.assertEqual(bot.model, "test-model")
 
@@ -69,7 +64,6 @@ class TestLLM(unittest.TestCase):
             self.assertEqual(tin, 0)
             self.assertEqual(tout, 0)
 
-    def test_llm_native_tools_and_fallback(self):
         class DummyFn:
             def __init__(self, name, arguments):
                 self.name = name

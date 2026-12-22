@@ -41,11 +41,14 @@ def cluster_ok(raw, lang, is_last=False):
     if kind in BINARY_LANGS:
         if not is_last and len(body) < len(raw) - 512:
             return False, "has trailing null padding and is not a full cluster"
+
         if len(body) >= 64:
             has_bin = any(b > 126 or (b < 32 and b not in (9, 10, 13)) for b in body)
             if not has_bin and not any(sig in raw for sig in BINARY_SIGS):
                 return False, "is plain ASCII text, not binary"
+
         return True, None
+
     if kind in CODE_LANGS:
         if not is_last and b"\x00" in raw:
             return False, "contains unexpected null bytes"
@@ -58,6 +61,7 @@ def cluster_ok(raw, lang, is_last=False):
             return False, "contains foreign binary signature"
         if any(0 < b < 32 and b not in (9, 10, 13) for b in body):
             return False, "contains binary control bytes"
+
     return True, None
 
 
@@ -75,9 +79,12 @@ def brackets(text):
                 quote = ch
             elif quote == ch:
                 in_str = False
+
             continue
+
         if in_str:
             continue
+
         if ch in pairs.values():
             stack.append(ch)
         elif ch in pairs:
@@ -96,6 +103,7 @@ def code(text, lang, complete=True):
         if not complete:
             ok, err = brackets(text)
             return (False, f"Rogue closing bracket: {err}") if (not ok and err and "Unmatched" in err) else (True, None)
+
         try:
             ast.parse(text)
             return True, None
@@ -106,6 +114,7 @@ def code(text, lang, complete=True):
         if not complete:
             ok, err = brackets(text)
             return (False, f"Rogue closing bracket: {err}") if (not ok and err and "Unmatched" in err) else (True, None)
+
         try:
             json.loads(text)
             return True, None
@@ -169,6 +178,7 @@ def zip_ok(content, complete=True):
     if complete:
         if len(raw) < 22 or not raw.startswith(b"PK\x03\x04"):
             return False, "Invalid ZIP header"
+
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as zf:
                 bad = zf.testzip()
@@ -215,6 +225,7 @@ def zip_ok(content, complete=True):
                 out = dec.decompress(chunk)
             except Exception as e:
                 return False, f"Corrupted deflate stream inside archive: {fname}: {e}"
+
             if dec.eof:
                 cur = start + len(chunk) - len(dec.unused_data)
                 calc = zlib.crc32(out) & 0xFFFFFFFF
@@ -226,6 +237,7 @@ def zip_ok(content, complete=True):
                 elif has_desc and cur + 12 <= len(raw) and raw[cur:cur + 4] not in (b"PK\x03\x04", b"PK\x01\x02", b"PK\x05\x06"):
                     exp = struct.unpack_from("<I", raw, cur)[0]
                     cur += 12
+
                 if exp != 0 and calc != exp:
                     return False, f"Corrupted file inside archive: {fname} CRC mismatch"
                 idx = cur
@@ -242,6 +254,7 @@ def zip_ok(content, complete=True):
                     return False, f"Corrupted file inside archive: {bad}"
         except Exception as e:
             return False, f"ZIP archive error: {e}"
+
     return True, None
 
 
@@ -287,6 +300,7 @@ def ole(content):
                     num = i * per_sec + idx
                     if num > max_sec:
                         max_sec = num
+
         if max_sec >= 0:
             expected = (max_sec + 2) * sec_sz
             if len(raw) < expected:
@@ -314,11 +328,13 @@ def png(content, complete=True):
             if complete:
                 return False, f"Truncated PNG chunk data for {ctype}"
             return True, None
+
         cdata = raw[pos:pos + length]
         crc = struct.unpack(">I", raw[pos + length:pos + length + 4])[0]
         pos += length + 4
         if crc != (zlib.crc32(ctype + cdata) & 0xFFFFFFFF):
             return False, f"PNG CRC mismatch in {ctype.decode('ascii', errors='ignore')} chunk"
+
         if ctype == b"IDAT":
             idat.append(cdata)
         elif ctype == b"IEND":
@@ -329,6 +345,7 @@ def png(content, complete=True):
             zlib.decompress(b"".join(idat))
         except Exception as e:
             return False, f"Corrupted PNG image stream: {e}"
+
     return True, None
 
 
@@ -368,6 +385,7 @@ def jpg(content, complete=True):
             if marker == 0xD9:
                 break
             continue
+
         if pos + 2 > n:
             return (False, "Truncated JPEG marker") if complete else (True, None)
         mlen = struct.unpack_from(">H", raw, pos)[0]
@@ -426,7 +444,9 @@ def jpg(content, complete=True):
                         tbl[(bl, bits)] = md[p]
                         p += 1
                         bits += 1
+
                     bits <<= 1
+
                 huff[(tc, th)] = tbl
         elif marker == 0xDA:
             if len(md) < 1 or len(md) < 1 + md[0] * 2:
@@ -458,7 +478,9 @@ def jpg(content, complete=True):
                 if raw[p + 1] == 0x00:
                     p += 2
                     return 0xFF
+
                 return -1
+
             p += 1
             return b
 
@@ -470,6 +492,7 @@ def jpg(content, complete=True):
                     return nb
                 bb = nb
                 bc = 8
+
             bc -= 1
             return (bb >> bc) & 1
 
@@ -481,6 +504,7 @@ def jpg(content, complete=True):
                     return nb
                 bb = (bb << 8) | nb
                 bc += 8
+
             bc -= k
             return (bb >> bc) & ((1 << k) - 1)
 
@@ -496,6 +520,7 @@ def jpg(content, complete=True):
                 sym = tbl.get((bl, val))
                 if sym is not None:
                     return sym
+
             return -1
 
         for mcu in range(total):
@@ -518,6 +543,7 @@ def jpg(content, complete=True):
                         return False, f"Unexpected JPEG marker in DC scan at MCU {mcu}/{total}"
                     if s < 0 or s > 11:
                         return False, f"Corrupted JPEG Huffman stream (invalid DC code at MCU {mcu})"
+
                     if s > 0:
                         v = read_bits(s)
                         if v is None:
@@ -527,6 +553,7 @@ def jpg(content, complete=True):
                         if v < (1 << (s - 1)):
                             v -= (1 << s) - 1
                         dc[cs] += v
+
                     if abs(dc[cs] * q0) > dc_limit:
                         return False, f"Corrupted JPEG DC coefficient out of bounds at MCU {mcu} (scaled DC={dc[cs] * q0})"
 
@@ -554,6 +581,7 @@ def jpg(content, complete=True):
                                 return (False, f"Premature JPEG EOF in AC bits at MCU {mcu}/{total}") if complete else (True, None)
                             if v < 0:
                                 return False, f"Unexpected JPEG marker in AC bits at MCU {mcu}/{total}"
+
                         k += 1
 
             # Handle restart interval
@@ -563,6 +591,7 @@ def jpg(content, complete=True):
                     p += 1
                 if p + 1 >= n:
                     return (False, f"Premature JPEG EOF at restart marker after MCU {mcu}") if complete else (True, None)
+
                 if raw[p] == 0xFF and 0xD0 <= raw[p + 1] <= 0xD7:
                     p += 2
                     dc = {c[0]: 0 for c in comps}
@@ -595,6 +624,7 @@ def pdf(content):
         return False, "Invalid PDF header"
     if b"%%EOF" not in raw:
         return False, "Missing PDF EOF marker"
+
     if len(raw) > 512:
         if b"obj" not in raw or b"endobj" not in raw:
             return False, "Missing PDF object definitions"
@@ -606,6 +636,7 @@ def pdf(content):
             return False, f"Invalid PDF startxref offset {off}"
         if not raw.rstrip(b"\r\n\t \x00").endswith(b"%%EOF"):
             return False, "PDF payload does not terminate at %%EOF"
+
     return True, None
 
 
@@ -622,6 +653,7 @@ def txt(content, complete=True):
             return False, f"Foreign binary signature detected in text: {sig!r}"
     if any(0 < b < 32 and b not in (9, 10, 13) for b in body):
         return False, "Binary control byte detected in text"
+
     try:
         body.decode("utf-8")
     except UnicodeDecodeError as e:
@@ -629,6 +661,7 @@ def txt(content, complete=True):
         if not complete and e.end == len(body) and len(body) - e.start <= 3:
             return True, None
         return False, f"Invalid UTF-8 byte sequence at offset {e.start}"
+
     return True, None
 
 
@@ -646,7 +679,9 @@ def validate(content, lang):
             with zipfile.ZipFile(io.BytesIO(raw)) as zf:
                 if not any(n.startswith(prefix) for n in zf.namelist()):
                     return False, f"Archive is not a valid {kind.upper()} (missing {prefix})"
+
         return True, None
+
     if kind in ("ole", "doc", "xls", "ppt"):
         return zip_ok(raw, complete=True) if raw.startswith(b"PK\x03\x04") else ole(raw)
     if kind == "png":
@@ -717,11 +752,13 @@ def partial(payload, lang):
         return png(payload, complete=False)
     if kind in ("txt", ""):
         return txt(payload, complete=False)
+
     if kind in CODE_LANGS:
         if b"\x00" in payload:
             return False, "Unexpected null byte in source stream"
         text = payload.decode("utf-8", errors="ignore")
         return code(text, kind, complete=False)
+
     return True, None
 
 
@@ -732,6 +769,7 @@ def parse(args, fallback=None):
         raw = args.get("ranges")
     elif not raw and "range" in args:
         raw = args.get("range")
+
     if raw is None:
         return []
 
@@ -753,6 +791,7 @@ def parse(args, fallback=None):
                 return list(range(s, e + 1)) if s <= e else list(range(s, e - 1, -1))
             except Exception:
                 pass
+
         try:
             val = int(clean)
             if fallback and val not in fallback:

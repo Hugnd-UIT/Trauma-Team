@@ -19,6 +19,7 @@ def entropy(raw):
         if freq > 0:
             prob = freq / total
             ent -= prob * math.log2(prob)
+
     return ent
 
 
@@ -42,6 +43,7 @@ def find(disk, pattern, limit=5, chunk=1048576):
             if len(hits) >= limit:
                 break
             idx += len(pat)
+
         pos += chunk
 
     return hits
@@ -89,6 +91,7 @@ def candidates(disk, cur, data_lba, spc, bps, radius=50, limit=8, exclude=None, 
                     tag = " [PDF EOF marker found]"
                 elif b"\xD0\xCF\x11\xE0" in body or b"WordDocument" in body or b"Workbook" in body:
                     tag = " [OLE2 Compound Doc marker found]"
+
                 out.append({"cluster": cid, "entropy": round(ent, 2), "preview": preview + tag})
                 if len(out) >= limit:
                     break
@@ -97,6 +100,7 @@ def candidates(disk, cur, data_lba, spc, bps, radius=50, limit=8, exclude=None, 
             ascii_cnt = sum(1 for b in sample if 32 <= b <= 126 or b in (10, 13, 9))
             if ascii_cnt / len(sample) < 0.65:
                 continue
+
             if 2.5 <= ent <= 7.0:
                 preview = "".join(chr(b) if 32 <= b <= 126 else " " for b in body[:80]).strip()
                 out.append({"cluster": cid, "entropy": round(ent, 2), "preview": preview})
@@ -119,9 +123,11 @@ def search(disk, data_lba, spc, bps, cluster=None, radius=50, limit=8, pattern=N
                 if cid in seen or any(h["cluster"] == cid for h in hits):
                     continue
                 hits.append({"cluster": cid, "offset": off, "preview": str(pattern)})
+
         if cluster is not None:
             hits.sort(key=lambda h: abs(h["cluster"] - cluster))
         out = hits[:limit]
+
     if not out and cluster is not None:
         return candidates(disk, cluster, data_lba, spc, bps, radius=radius, limit=limit, exclude=seen, lang=lang)
     return out
@@ -157,6 +163,7 @@ def execute(disk, info, args, chain=None, lang="code", exclude=None):
             c["score"] = round(r.get("score", 0.0), 3)
             c["ncd"] = r.get("ncd", 1.0)
             c["bigram"] = r.get("bigram", 0.0)
+
         cands.sort(key=lambda c: c["score"], reverse=True)
 
     # Pre-rank ZIP streams
@@ -176,6 +183,7 @@ def execute(disk, info, args, chain=None, lang="code", exclude=None):
                     good.append(c)
                 else:
                     bad.append(c)
+
             cands = (good + bad)[:limit]
         else:
             cands = cands[:limit]
@@ -189,8 +197,10 @@ def execute(disk, info, args, chain=None, lang="code", exclude=None):
         prev_raw = disk.cluster(prev, info["data_lba"], info["spc"], info["bps"])
         prev_tail = "".join(chr(b) if (32 <= b <= 126 or b in (10, 9)) and b != 27 else "." for b in prev_raw[-120:]).strip()
         lines.append(f"Current chain tail from cluster {prev}:\n...{prev_tail}\n")
+
     lines.append(f"Found {len(cands)} candidate cluster entries:")
     for c in cands:
         sc = f" score={c['score']} ncd={c['ncd']} bigram={c['bigram']}" if "score" in c else ""
         lines.append(f"- Cluster {c['cluster']}: entropy={c.get('entropy', 0.0)}{sc} preview='{c.get('preview', '')}'")
+
     return "\n".join(lines)

@@ -9,8 +9,9 @@ project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
-detect = importlib.import_module("src.detect")
-parse_mod = importlib.import_module("src.parse")
+from src import detect
+from src import parse as parse_mod
+
 router = importlib.import_module("file-systems.router")
 disk_read = importlib.import_module("tools.disk-read")
 
@@ -45,7 +46,9 @@ def get_data_tree(data_dir=None, files_subset=None):
             rel_f = f"{rel}/{f}" if rel else f
             if files_subset is None or rel_f in files_subset:
                 matched_files.append(f)
+
         tree[rel] = {"dirs": sorted(dirs), "files": matched_files}
+
     if files_subset is not None:
         needed_dirs = set()
         for rel_f in files_subset:
@@ -54,12 +57,15 @@ def get_data_tree(data_dir=None, files_subset=None):
             for p in parts:
                 cur = f"{cur}/{p}" if cur else p
                 needed_dirs.add(cur)
+
         clean_tree = {}
         for d, content in tree.items():
             if d == "" or d in needed_dirs or content["files"]:
                 filtered_subdirs = [sub for sub in content["dirs"] if (f"{d}/{sub}" if d else sub) in needed_dirs]
                 clean_tree[d] = {"dirs": filtered_subdirs, "files": content["files"]}
+
         return clean_tree, data_dir
+
     return tree, data_dir
 
 
@@ -78,6 +84,7 @@ def create_lfn_entries(long_name):
         entry[14:26] = raw_chars[10:22]
         entry[28:32] = raw_chars[22:26]
         entries.append(bytes(entry))
+
     return list(reversed(entries))
 
 
@@ -87,6 +94,7 @@ def make_83_name(name, is_dir=False):
         base = base.replace(".", "_")
     else:
         base, ext = name, ""
+
     base = (base[:8]).upper().ljust(8)
     ext = (ext[:3]).upper().ljust(3)
     return base.encode("ascii", errors="replace")[:8] + ext.encode("ascii", errors="replace")[:3]
@@ -195,6 +203,7 @@ def build_fat12(out_path="fat12.img", data_dir=None, files_subset=None):
     for d in sorted(tree.keys()):
         if d == "":
             continue
+
         for f in tree[d]["files"]:
             rel_f = f"{d}/{f}"
             abs_p = data_dir / rel_f
@@ -227,10 +236,12 @@ def build_fat12(out_path="fat12.img", data_dir=None, files_subset=None):
         for sub in content["dirs"]:
             sub_rel = f"{d}/{sub}" if d else sub
             ent_bytes.extend(make_fat_entry(sub, dir_clusters[sub_rel], 0, is_dir=True))
+
         for f in content["files"]:
             rel_f = f"{d}/{f}" if d else f
             is_del = rel_f in DELETED_TARGETS or (files_subset is not None and not rel_f.endswith((".png", ".ppt", ".doc")))
             ent_bytes.extend(make_fat_entry(f, file_clusters[rel_f], file_sizes[rel_f], is_dir=False, deleted=is_del))
+
         if d == "":
             rdet_off = rdet_lba * bps
             disk[rdet_off:rdet_off + len(ent_bytes)] = ent_bytes
@@ -242,6 +253,7 @@ def build_fat12(out_path="fat12.img", data_dir=None, files_subset=None):
         with open(out_path, "wb") as f:
             f.write(disk)
         return out_path
+
     return disk
 
 
@@ -353,6 +365,7 @@ def build_fat16(out_path="fat16.img", data_dir=None, files_subset=None):
                     file_clusters[interleave_a] = first_a
                     file_clusters[interleave_b] = first_b
                     cur_cluster += 4
+
                 continue
 
             abs_p = data_dir / rel_f
@@ -383,6 +396,7 @@ def build_fat16(out_path="fat16.img", data_dir=None, files_subset=None):
                     for i in range(num_c - 1):
                         set_fat16(cur_cluster + i, cur_cluster + i + 1)
                     set_fat16(cur_cluster + num_c - 1, 0xFFFF)
+
                 cur_cluster += num_c
 
     for d, content in tree.items():
@@ -390,10 +404,12 @@ def build_fat16(out_path="fat16.img", data_dir=None, files_subset=None):
         for sub in content["dirs"]:
             sub_rel = f"{d}/{sub}" if d else sub
             ent_bytes.extend(make_fat_entry(sub, dir_clusters[sub_rel], 0, is_dir=True))
+
         for f in content["files"]:
             rel_f = f"{d}/{f}" if d else f
             is_del = rel_f in DELETED_TARGETS or (files_subset is not None and not rel_f.endswith((".png", ".ppt", ".doc")))
             ent_bytes.extend(make_fat_entry(f, file_clusters[rel_f], file_sizes[rel_f], is_dir=False, deleted=is_del))
+
         if d == "":
             rdet_off = rdet_lba * bps
             disk[rdet_off:rdet_off + len(ent_bytes)] = ent_bytes
@@ -405,6 +421,7 @@ def build_fat16(out_path="fat16.img", data_dir=None, files_subset=None):
         with open(out_path, "wb") as f:
             f.write(disk)
         return out_path
+
     return disk
 
 
@@ -536,6 +553,7 @@ def build_fat32(out_path="fat32.img", data_dir=None, files_subset=None):
                     file_clusters[interleave_a] = first_a
                     file_clusters[interleave_b] = first_b
                     cur_cluster += 4
+
                 continue
 
             file_clusters[rel_f] = cur_cluster
@@ -590,6 +608,7 @@ def build_fat32(out_path="fat32.img", data_dir=None, files_subset=None):
                     for i in range(num_c - 1):
                         set_fat(cur_cluster + i, cur_cluster + i + 1)
                     set_fat(cur_cluster + num_c - 1, 0x0FFFFFFF)
+
                 cur_cluster += num_c
 
     for d, content in tree.items():
@@ -597,10 +616,12 @@ def build_fat32(out_path="fat32.img", data_dir=None, files_subset=None):
         for sub in content["dirs"]:
             sub_rel = f"{d}/{sub}" if d else sub
             ent_bytes.extend(make_fat_entry(sub, dir_clusters[sub_rel], 0, is_dir=True, is_fat32=True))
+
         for f in content["files"]:
             rel_f = f"{d}/{f}" if d else f
             is_del = rel_f in DELETED_TARGETS or (files_subset is not None and not rel_f.endswith((".png", ".ppt", ".doc")))
             ent_bytes.extend(make_fat_entry(f, file_clusters[rel_f], file_sizes[rel_f], is_dir=False, is_fat32=True, deleted=is_del))
+
         c_off = (data_lba + (dir_clusters[d] - 2) * spc) * bps
         disk[c_off:c_off + len(ent_bytes)] = ent_bytes
 
@@ -608,6 +629,7 @@ def build_fat32(out_path="fat32.img", data_dir=None, files_subset=None):
         with open(out_path, "wb") as f:
             f.write(disk)
         return out_path
+
     return disk
 
 
@@ -623,6 +645,7 @@ def encode_ntfs_runs(runs):
         out.append(header_byte)
         out.extend(len_b)
         out.extend(diff_b)
+
     out.append(0)
     return bytes(out)
 
@@ -676,6 +699,7 @@ def make_ntfs_record(rec_id, filename, parent_id, size=0, runs=None, is_dir=Fals
         flags = 2 if deleted else 3
     else:
         flags = 0 if deleted else 1
+
     struct.pack_into("<H", rec, 0x16, flags)
     struct.pack_into("<I", rec, 0x18, 1024)
     struct.pack_into("<I", rec, 0x1C, 1024)
@@ -770,6 +794,7 @@ def build_ntfs(out_path="ntfs.img", data_dir=None, files_subset=None):
         with open(out_path, "wb") as f:
             f.write(disk)
         return out_path
+
     return disk
 
 
@@ -878,8 +903,9 @@ def build_all(data_dir=None):
     return [f12, f16, f32, ntfs, dsk]
 
 
-class TestDiskGeneration(unittest.TestCase):
-    def test_build_and_detect_fat12(self):
+class TestDisk(unittest.TestCase):
+
+    def test_disk_images(self):
         p = "fat12.img"
         build_fat12(p)
         self.assertTrue(os.path.exists(p))
@@ -891,7 +917,6 @@ class TestDiskGeneration(unittest.TestCase):
             del_count = sum(1 for it in items if it.get("deleted"))
             self.assertEqual(del_count, 8)
 
-    def test_build_and_detect_fat16(self):
         p = "fat16.img"
         build_fat16(p)
         self.assertTrue(os.path.exists(p))
@@ -901,7 +926,6 @@ class TestDiskGeneration(unittest.TestCase):
             items = router.scan(d, info)
             self.assertTrue(len(items) >= 4)
 
-    def test_build_and_detect_fat32(self):
         p = "fat32.img"
         build_fat32(p)
         self.assertTrue(os.path.exists(p))
@@ -917,7 +941,6 @@ class TestDiskGeneration(unittest.TestCase):
             fat_val = struct.unpack_from("<I", d.read(fat_off, 4))[0]
             self.assertEqual(fat_val, 0)
 
-    def test_build_and_detect_ntfs(self):
         p = "ntfs.img"
         build_ntfs(p)
         self.assertTrue(os.path.exists(p))
@@ -929,7 +952,6 @@ class TestDiskGeneration(unittest.TestCase):
             self.assertIn("tests.docx", names)
             self.assertIn("tests.pdf", names)
 
-    def test_build_and_detect_disk(self):
         p = "disk.img"
         build_disk(p)
         self.assertTrue(os.path.exists(p))
@@ -942,8 +964,7 @@ class TestDiskGeneration(unittest.TestCase):
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] in ("build", "--build"):
-        paths = build_all()
-        for p in paths:
+        for p in build_all():
             print(f"Generated: {p} - {os.path.getsize(p)} bytes")
     else:
         unittest.main(verbosity=2)

@@ -27,6 +27,7 @@ def tree(items):
                 if p not in cur["children"]:
                     cur["children"][p] = {"name": p, "is_dir": True, "children": {}, "item": None}
                 cur = cur["children"][p]
+
     return root
 
 
@@ -43,6 +44,7 @@ def render(node, prefix="", last=True):
             line = f"{prefix}{branch}{name} {tag} {fmt(item.get('size', 0))}"
         else:
             line = f"{prefix}{branch}📁 {name}/"
+
         lines.append(line)
         pad = prefix + ("    " if last else "│   ")
     else:

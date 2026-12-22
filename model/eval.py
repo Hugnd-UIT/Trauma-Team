@@ -7,7 +7,7 @@ import numpy as np
 from sklearn.metrics import roc_auc_score, average_precision_score, confusion_matrix, precision_recall_fscore_support
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-MODEL_PATH = os.path.join(ROOT, "xgboost.pkl")
+MODEL_PATH = os.path.join(ROOT, "xgboost-dual.pkl")
 DATA_ROOT = os.path.join(os.path.dirname(ROOT), "data")
 
 BINARY = {"zip", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "pdf", "ole", "doc", "xls", "ppt", "raw"}
@@ -85,6 +85,7 @@ def _ngram(a, b, order=2):
         bins = 1024
         ha = np.bincount(((aa[:-2] * 65599 + aa[1:-1] * 257 + aa[2:]) & 1023), minlength=bins).astype(np.float64)
         hb = np.bincount(((bb[:-2] * 65599 + bb[1:-1] * 257 + bb[2:]) & 1023), minlength=bins).astype(np.float64)
+
     na = float(np.linalg.norm(ha))
     nb = float(np.linalg.norm(hb))
     return float(np.dot(ha, hb) / (na * nb)) if (na > 0 and nb > 0) else 0.0
@@ -182,19 +183,23 @@ def features(a, b, lang=""):
         brk += 0.6
     if tail.endswith(b"\x00" * 16):
         brk += 0.5
+
     if is_bin < 0.5:
         if b"\x00" in tail:
             brk += 0.5
+
         try:
             (a[-16:] + b[:16]).decode("utf-8")
         except Exception:
             brk += 0.5
+
         if tail and head:
             c1, c2 = tail[-1], head[0]
             if not ((32 <= c1 <= 126 or c1 in (9, 10, 13)) and (32 <= c2 <= 126 or c2 in (9, 10, 13))):
                 brk += 0.3
     elif abs(nhead - ntail) > 0.4:
         brk += 0.3
+
     brk = min(1.0, brk)
 
     return np.array([
@@ -224,6 +229,7 @@ def load(path=MODEL_PATH):
         return _CACHE["clf"]
     if not path or not os.path.exists(path):
         return None
+
     try:
         with open(path, "rb") as f:
             clf = pickle.load(f)
@@ -238,6 +244,7 @@ def predict(model, X):
     # Predict continuity
     if model is None:
         return np.array([stat(v) for v in X], dtype=np.float32)
+
     if isinstance(model, dict) and "text" in model and "bin" in model:
         out = np.zeros(len(X), dtype=np.float32)
         bmask = X[:, 28] > 0.5
@@ -247,6 +254,7 @@ def predict(model, X):
         if bmask.any():
             out[bmask] = model["bin"].predict_proba(X[bmask])[:, 1]
         return out
+
     return model.predict_proba(X)[:, 1]
 
 
@@ -268,6 +276,7 @@ def matrix(clusters, lang="", clf=None):
             if i != j:
                 rows.append(features(clusters[i], clusters[j], lang))
                 idx.append((i, j))
+
     if not rows:
         return np.zeros((n, n), dtype=np.float32)
     X = np.vstack(rows)
@@ -296,6 +305,7 @@ def rank(tail, cands, lang="", clf=None):
             "seam_jsd": round(float(v[22]), 3),
             "tokens": round(float(v[25]), 3)
         })
+
     out.sort(key=lambda item: item["score"], reverse=True)
     return out
 
@@ -310,6 +320,7 @@ def pairs(split_dir, csize=4096, cap=48, neg_ratio=2, seed=42):
         edir = os.path.join(split_dir, ext)
         if not os.path.isdir(edir):
             continue
+
         for fn in sorted(os.listdir(edir)):
             fp = os.path.join(edir, fn)
             if not os.path.isfile(fp):
@@ -355,6 +366,7 @@ def pairs(split_dir, csize=4096, cap=48, neg_ratio=2, seed=42):
                     else:
                         neg = rng.choice(rng.choice(same)["chunks"])
                         ntype = "neg_same_ext"
+
                 X.append(features(win, neg, ext))
                 y.append(0)
                 exts.append(ext)
@@ -420,4 +432,5 @@ def ranking(models, by_ext, all_files, queries=400, pool_size=20, seed=42):
             "recall@8": round(float((arr <= 8).mean()), 4),
             "mrr": round(float((1.0 / arr).mean()), 4)
         }
+
     return out

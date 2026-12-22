@@ -154,12 +154,14 @@ def detect(disk, sectors=None):
                                 "mft_lba": mft_lba,
                                 "recovered": "mft_geometry"
                             }
+
             if buf[off:off + 11] == b".          " and (buf[off + 11] & 0x10) and buf[off + 32:off + 43] == b"..         " and (buf[off + 43] & 0x10):
                 lo = struct.unpack_from("<H", buf, off + 0x1A)[0]
                 hi = struct.unpack_from("<H", buf, off + 0x14)[0]
                 cid = (hi << 16) | lo
                 if cid >= 2:
                     sdets.append(((pos + off) // 512, cid))
+
         pos += chunk
 
     if len(sdets) >= 2:
@@ -174,6 +176,7 @@ def detect(disk, sectors=None):
                 dlba = m - (a - 2) * sc
                 if sc in VALID_SPC and 0 < dlba <= min(m, n):
                     votes[(sc, dlba)] += 1
+
         if votes:
             (spc, dlba), _ = votes.most_common(1)[0]
             max_cid = max(c for _, c in sdets)
@@ -193,6 +196,7 @@ def detect(disk, sectors=None):
                             valid_sec = False
                             break
                         continue
+
                     attr = ent[0x0B]
                     if attr == 0x0F:
                         has_entry = True
@@ -205,6 +209,7 @@ def detect(disk, sectors=None):
                         valid_sec = False
                         break
                     has_entry = True
+
                 if not valid_sec:
                     break
                 if has_entry:

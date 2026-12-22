@@ -32,6 +32,14 @@ data/train/
 data/valid/
 data/test/
 
+# Benchmark Results
+benchmark/report.md
+benchmark/results.json
+benchmark/ablation.md
+benchmark/ablation.json
+benchmark/baselines.md
+benchmark/baselines.json
+
 # IDE & OS Junk
 .vscode/
 .idea/

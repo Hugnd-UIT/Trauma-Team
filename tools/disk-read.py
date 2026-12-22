@@ -39,6 +39,7 @@ class Disk:
                 cid = int(cid)
             except Exception:
                 return b""
+
         if cid < 2:
             return b""
         off = (data_lba + (cid - 2) * spc) * bps

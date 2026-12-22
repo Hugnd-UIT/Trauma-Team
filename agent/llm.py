@@ -47,6 +47,7 @@ class LLM:
                     item = dict(tc)
                     item.setdefault("thought", thought)
                     calls.append(item)
+
             return calls, token_in, token_out
 
         return msg.content or "", token_in, token_out
@@ -82,6 +83,7 @@ class LLM:
                     return self.parse(res)
                 except Exception as e2:
                     return f"[!] LLM error: {e2}", 0, 0
+
             return f"[!] LLM error: {e}", 0, 0
 
     def ask(self, system, user):

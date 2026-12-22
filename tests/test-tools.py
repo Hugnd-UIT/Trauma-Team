@@ -1,12 +1,13 @@
+import io
 import os
 import sys
+import json
 import shutil
+import struct
 import hashlib
+import zipfile
 import unittest
 import importlib
-import io
-import struct
-import zipfile
 
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if project_root not in sys.path:
@@ -25,16 +26,14 @@ class TestTools(unittest.TestCase):
         self.temp_dir = "tests_tools_scratch"
         os.makedirs(self.temp_dir, exist_ok=True)
         self.dummy_disk_path = os.path.join(self.temp_dir, "virtual_disk.bin")
-
-        dummy_content = b"FORENSIC_HEADER_TEST\n" + b"X" * 2000
         with open(self.dummy_disk_path, "wb") as f:
-            f.write(dummy_content)
+            f.write(b"FORENSIC_HEADER_TEST\n" + b"X" * 2000)
 
     def tearDown(self):
         if os.path.exists(self.temp_dir):
             shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    def test_disk_read_capabilities(self):
+    def test_io_and_search(self):
         disk = disk_read.Disk(self.dummy_disk_path)
         self.assertEqual(disk.size(), os.path.getsize(self.dummy_disk_path))
 
@@ -45,7 +44,6 @@ class TestTools(unittest.TestCase):
         self.assertEqual(empty_read, b"")
         disk.close()
 
-    def test_hex_search_entropy_and_pattern(self):
         zero_bytes = b"\x00" * 512
         self.assertEqual(hex_search.entropy(zero_bytes), 0.0)
 
@@ -60,7 +58,50 @@ class TestTools(unittest.TestCase):
         self.assertEqual(hits[0], 9)
         disk.close()
 
-    def test_file_validation_syntax(self):
+        disk = disk_read.Disk(self.dummy_disk_path)
+        info = {"data_lba": 0, "spc": 1, "bps": 512}
+
+        res_tail = file_read.execute(disk, info, {"chain": [2], "mode": "tail", "count": 1})
+        self.assertIn("File content of clusters [2]", res_tail)
+
+        res_head = file_read.execute(disk, info, {"chain": [2, 3], "mode": "head", "count": 1})
+        self.assertIn("File content of clusters [2]", res_head)
+
+        res_range = file_read.execute(disk, info, {"chain": [2, 3, 4], "mode": "range", "start_cluster": 2, "end_cluster": 3})
+        self.assertIn("File content of clusters [2, 3]", res_range)
+
+        res_err = file_read.execute(disk, info, {"chain": []})
+        self.assertIn("Error: chain is empty", res_err)
+
+        disk.close()
+
+        test_payload = b"int main() { return 0; }\n" + b"\x00" * 200
+        target_size = 25
+        out_directory = os.path.join(self.temp_dir, "recovered")
+
+        result = file_export.save(
+            data=test_payload,
+            name="_TARGET.C",
+            size=target_size,
+            out_dir=out_directory,
+            chain=[10, 12]
+        )
+
+        self.assertEqual(result.get("status"), "ok")
+        self.assertEqual(result.get("size"), target_size)
+
+        expected_slice = test_payload[:target_size]
+        expected_sha = hashlib.sha256(expected_slice).hexdigest()
+        self.assertEqual(result.get("sha256"), expected_sha)
+        self.assertTrue(os.path.exists(os.path.join(self.temp_dir, "chain.json")))
+
+        self.assertEqual(file_valid.parse({"chain": [263, 266]}, fallback=[263]), [263, 266])
+        self.assertEqual(file_valid.parse({"chain": [[263, 266]]}, fallback=[263]), [263, 264, 265, 266])
+        self.assertEqual(file_valid.parse({"range": [263, 266]}, fallback=[263]), [263, 264, 265, 266])
+        self.assertEqual(file_valid.parse({"chain": [[105, 107], [203, 204]]}, fallback=[105]), [105, 106, 107, 203, 204])
+        self.assertEqual(file_valid.parse({"chain": "263..266"}, fallback=[263]), [263, 264, 265, 266])
+
+    def test_validators_and_carver(self):
         valid_bracket_code = "void init{ if (1) { return; } }"
         is_ok, err = file_valid.brackets(valid_bracket_code)
         self.assertTrue(is_ok)
@@ -84,28 +125,6 @@ class TestTools(unittest.TestCase):
         cpp_ok, _ = file_valid.validate(cpp_code, "cpp")
         self.assertTrue(cpp_ok)
 
-    def test_file_export_payload_and_hash(self):
-        test_payload = b"int main() { return 0; }\n" + b"\x00" * 200
-        target_size = 25
-        out_directory = os.path.join(self.temp_dir, "recovered")
-
-        result = file_export.save(
-            data=test_payload,
-            name="_TARGET.C",
-            size=target_size,
-            out_dir=out_directory,
-            chain=[10, 12]
-        )
-
-        self.assertEqual(result.get("status"), "ok")
-        self.assertEqual(result.get("size"), target_size)
-
-        expected_slice = test_payload[:target_size]
-        expected_sha = hashlib.sha256(expected_slice).hexdigest()
-        self.assertEqual(result.get("sha256"), expected_sha)
-        self.assertTrue(os.path.exists(os.path.join(self.temp_dir, "chain.json")))
-
-    def test_binary_format_validation(self):
         bio = io.BytesIO()
         with zipfile.ZipFile(bio, "w") as zf:
             zf.writestr("word/document.xml", "<w:p>test</w:p>")
@@ -133,32 +152,6 @@ class TestTools(unittest.TestCase):
         ok_ole, _ = file_valid.ole(bytes(ole_bytes))
         self.assertTrue(ok_ole)
 
-    def test_file_read_execution(self):
-        disk = disk_read.Disk(self.dummy_disk_path)
-        info = {"data_lba": 0, "spc": 1, "bps": 512}
-
-        res_tail = file_read.execute(disk, info, {"chain": [2], "mode": "tail", "count": 1})
-        self.assertIn("File content of clusters [2]", res_tail)
-
-        res_head = file_read.execute(disk, info, {"chain": [2, 3], "mode": "head", "count": 1})
-        self.assertIn("File content of clusters [2]", res_head)
-
-        res_range = file_read.execute(disk, info, {"chain": [2, 3, 4], "mode": "range", "start_cluster": 2, "end_cluster": 3})
-        self.assertIn("File content of clusters [2, 3]", res_range)
-
-        res_err = file_read.execute(disk, info, {"chain": []})
-        self.assertIn("Error: chain is empty", res_err)
-
-        disk.close()
-
-    def test_parse_chain_flat_vs_range(self):
-        self.assertEqual(file_valid.parse({"chain": [263, 266]}, fallback=[263]), [263, 266])
-        self.assertEqual(file_valid.parse({"chain": [[263, 266]]}, fallback=[263]), [263, 264, 265, 266])
-        self.assertEqual(file_valid.parse({"range": [263, 266]}, fallback=[263]), [263, 264, 265, 266])
-        self.assertEqual(file_valid.parse({"chain": [[105, 107], [203, 204]]}, fallback=[105]), [105, 106, 107, 203, 204])
-        self.assertEqual(file_valid.parse({"chain": "263..266"}, fallback=[263]), [263, 264, 265, 266])
-
-    def test_jpg_deep_huffman_validation(self):
         jpg_path = os.path.join(project_root, "tests", "data", "images", "tests.jpg")
         with open(jpg_path, "rb") as f:
             orig = f.read()
@@ -178,7 +171,6 @@ class TestTools(unittest.TestCase):
         ok_prefix_good, _ = file_valid.jpg(chunks[0] + chunks[1] + chunks[2], complete=False)
         self.assertTrue(ok_prefix_good)
 
-    def test_ole_and_pdf_deep_carving_and_validation(self):
         carver = importlib.import_module("utils.carver")
 
         xls_path = os.path.join(project_root, "tests", "data", "tests.xls")
@@ -209,7 +201,6 @@ class TestTools(unittest.TestCase):
         sz_pdf = carver.pdf(pdf_bytes + b"\x00" * 64 + b"%PDF-1.4\n%%EOF", 0)
         self.assertEqual(sz_pdf, len(pdf_bytes))
 
-    def test_treesitter_ast_and_confidence_verify(self):
         broken_c = b"int main() { int = ; return 0; }\n"
         ok_bad, err_bad, meta_bad = file_valid.verify(broken_c, "c")
         self.assertFalse(ok_bad)
@@ -234,7 +225,7 @@ class TestTools(unittest.TestCase):
         self.assertTrue(ok_txt)
         self.assertEqual(meta_txt["confidence"], 0.7)
 
-    def test_ml_scorer_features_matrix_and_rank(self):
+    def test_ml_scorer(self):
         scorer = importlib.import_module("tools.hex-score")
         ev = importlib.import_module("model.eval")
         c1 = (b"int compute(int a, int b) {\n    return a + b;\n}\n" * 90)[:4096]
@@ -254,7 +245,7 @@ class TestTools(unittest.TestCase):
         self.assertEqual(mat.shape, (3, 3))
         self.assertGreater(mat[0, 1], mat[0, 2])
 
-    def test_joint_conflict_aware_solver(self):
+    def test_joint_and_salvage(self):
         solver = importlib.import_module("tools.stream-solve")
         csize = 512
 
@@ -303,7 +294,6 @@ class TestTools(unittest.TestCase):
             self.assertNotEqual(b_st_seq, "ok")
             self.assertEqual(ast_st, "joint")
 
-    def test_bidirectional_partial_overwrite_salvage(self):
         solver = importlib.import_module("tools.stream-solve")
         csize = 4096
         info = {"data_lba": 0, "spc": 8, "bps": 512, "csize": csize}
@@ -372,7 +362,7 @@ class TestTools(unittest.TestCase):
         with disk_read.Disk(img_zero) as disk:
             self.assertIsNone(solver.salvage(disk, info, item_c, locked={}))
 
-    def test_zero_fabrication_proof_and_tamper_detection(self):
+    def test_proof_and_verify(self):
         proof = importlib.import_module("src.proof")
         verifier = importlib.import_module("verify")
         solver = importlib.import_module("tools.stream-solve")
@@ -409,6 +399,7 @@ class TestTools(unittest.TestCase):
             b0 = f.read(1)
             f.seek(0)
             f.write(bytes([b0[0] ^ 0xFF]))
+
         ok_t, checks_t = verifier.verify(img_path, pfile)
         self.assertFalse(ok_t)
         self.assertFalse(checks_t[0]["proven"])
@@ -442,6 +433,7 @@ class TestTools(unittest.TestCase):
             jres = file_export.save(sal["payload"], "p.jpg", size=len(jpg_raw), out_dir=os.path.join(jroot, "partial"), chain=sal["slots"])
             jres["gap_slots"] = sal["gap_slots"]
             jent = proof.entry(disk, jinfo, jitem, jres, "salvage", status="partial", slots=sal["slots"], out_root=jroot)
+
         jpfile = proof.write(jimg, [jent], jroot)
         ok_p, checks_p = verifier.verify(jimg, jpfile)
         self.assertTrue(ok_p)
@@ -454,7 +446,6 @@ class TestTools(unittest.TestCase):
         self.assertTrue(ok_raw)
         self.assertEqual(meta_raw["confidence"], 0.0)
 
-        import json
         with open(jpfile, "r", encoding="utf-8") as f:
             pdoc = json.load(f)
         pdoc["files"].append(dict(pdoc["files"][0]))

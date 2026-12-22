@@ -8,8 +8,8 @@ project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
-from src import detect
-from src import build
+from src import detect, build
+
 router = importlib.import_module("file-systems.router")
 fat32_info = importlib.import_module("file-systems.fat.fat32-info")
 fat_info = importlib.import_module("file-systems.fat.fat-info")
@@ -37,9 +37,9 @@ class DummyDisk:
         return self.read(offset, sectors_per_cluster * bytes_per_sector)
 
 
-class TestFileSystems(unittest.TestCase):
+class TestFS(unittest.TestCase):
 
-    def test_detect_all_filesystems(self):
+    def test_fs_detect_and_scan(self):
         short_bytes = b"\x00" * 200
         result_short = detect.parse(short_bytes)
         self.assertEqual(result_short.get("fs"), "UNKNOWN")
@@ -75,7 +75,6 @@ class TestFileSystems(unittest.TestCase):
         result_fat16 = detect.parse(bytes(fat16_sector))
         self.assertEqual(result_fat16.get("fs"), "FAT16")
 
-    def test_directory_tree_building(self):
         sample_items = [
             {"path": "/src/main.c", "is_dir": False, "size": 1024, "deleted": False},
             {"path": "/src/_trash.c", "is_dir": False, "size": 512, "deleted": True}
@@ -87,7 +86,6 @@ class TestFileSystems(unittest.TestCase):
         rendered_lines = build.render(tree)
         self.assertTrue(len(rendered_lines) > 0)
 
-    def test_fat32_scanner(self):
         lfn_entry = bytearray(32)
         lfn_entry[0] = 0x41
         lfn_entry[0x0B] = 0x0F
@@ -98,7 +96,6 @@ class TestFileSystems(unittest.TestCase):
         decoded = fat32_info.lfn(bytes(lfn_entry))
         self.assertEqual(decoded, "Document")
 
-    def test_fat16_scanner(self):
         lfn_entry = bytearray(32)
         lfn_entry[0] = 0x41
         lfn_entry[0x0B] = 0x0F
@@ -109,13 +106,11 @@ class TestFileSystems(unittest.TestCase):
         decoded = fat_info.lfn(bytes(lfn_entry))
         self.assertEqual(decoded, "Notes.txt")
 
-    def test_ntfs_scanner_data_runs(self):
         raw_runs = bytes([0x21, 0x04, 0x10, 0x00, 0x00])
         decoded_runs = ntfs_info.runs(raw_runs, 0, len(raw_runs))
         self.assertEqual(len(decoded_runs), 1)
         self.assertEqual(decoded_runs[0], (4, 16))
 
-    def test_ntfs_orphaned_carving(self):
         disk_bytes = bytearray(4096)
         rec = bytearray(1024)
         rec[:4] = b"FILE"
@@ -138,7 +133,6 @@ class TestFileSystems(unittest.TestCase):
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["name"], "server.c")
 
-    def test_router_dispatch(self):
         dummy_disk = DummyDisk({})
         self.assertEqual(router.scan(dummy_disk, {"fs": "UNKNOWN"}), [])
 
@@ -151,8 +145,7 @@ class TestFileSystems(unittest.TestCase):
             disk.close()
             self.assertGreater(len(records), 0)
 
-
-    def test_parse_mbr_and_gpt(self):
+    def test_fs_partitions_and_recovery(self):
         parse_mod = importlib.import_module("src.parse")
 
         mbr_disk_bytes = bytearray(2048 * 512 + 512)
@@ -206,44 +199,6 @@ class TestFileSystems(unittest.TestCase):
         self.assertEqual(gpt_parts[0]["scheme"], "GPT")
         self.assertEqual(gpt_parts[0]["start_lba"], 2048)
 
-    def test_fs_anomaly_detection(self):
-        anomaly = importlib.import_module("src.anomaly")
-
-        ntfs_disk = DummyDisk(b"\x00" * 65536, total_size=65536)
-        ntfs_info = {"fs": "NTFS", "csize": 4096}
-        ntfs_items = [
-            {"id": 30, "name": "a.txt", "path": "/a.txt", "parent_id": 5, "size": 4096, "is_dir": False, "resident": False, "runs": [(1, 2)]},
-            {"id": 31, "name": "b.txt", "path": "/b.txt", "parent_id": 5, "size": 8192, "is_dir": False, "resident": False, "runs": [(1, 2)]},
-            {"id": 32, "name": "orphan.txt", "path": "/orphan.txt", "parent_id": 30, "size": 100, "is_dir": False, "resident": True, "runs": []},
-            {"id": 33, "name": "loopA", "path": "/loopA", "parent_id": 34, "size": 0, "is_dir": True, "resident": False, "runs": []},
-            {"id": 34, "name": "loopB", "path": "/loopB", "parent_id": 33, "size": 0, "is_dir": True, "resident": False, "runs": []},
-            {"id": 35, "name": "oob.bin", "path": "/oob.bin", "parent_id": 5, "size": 4096, "is_dir": False, "resident": False, "runs": [(2, 99)]},
-        ]
-        ntfs_issues = anomaly.detect(ntfs_disk, ntfs_info, ntfs_items)
-        ntfs_types = {iss["type"] for iss in ntfs_issues}
-        self.assertIn("cross_link", ntfs_types)
-        self.assertIn("size_mismatch", ntfs_types)
-        self.assertIn("orphan_parent", ntfs_types)
-        self.assertIn("dir_loop", ntfs_types)
-        self.assertIn("bad_cluster", ntfs_types)
-
-        fat_raw = bytearray(65536)
-        struct.pack_into("<H", fat_raw, 512 + 2 * 2, 3)
-        struct.pack_into("<H", fat_raw, 512 + 3 * 2, 2)
-        struct.pack_into("<H", fat_raw, 512 + 4 * 2, 0xFFF7)
-        fat_disk = DummyDisk(bytes(fat_raw), total_size=len(fat_raw))
-        fat_info = {"fs": "FAT16", "bps": 512, "spc": 2, "res": 1, "data_lba": 16, "csize": 1024}
-        fat_items = [
-            {"name": "LOOPDIR", "path": "/LOOPDIR", "cluster": 2, "size": 0, "deleted": False, "is_dir": True},
-            {"name": "BAD.TXT", "path": "/BAD.TXT", "cluster": 4, "size": 4096, "deleted": False, "is_dir": False},
-        ]
-        fat_issues = anomaly.detect(fat_disk, fat_info, fat_items)
-        fat_types = {iss["type"] for iss in fat_issues}
-        self.assertIn("dir_loop", fat_types)
-        self.assertIn("bad_cluster", fat_types)
-        self.assertIn("size_mismatch", fat_types)
-
-    def test_stage2_wiped_mbr_backup_gpt_vbr_and_sdet_geometry(self):
         parse_mod = importlib.import_module("src.parse")
         detect_mod = importlib.import_module("src.detect")
         router_mod = importlib.import_module("file-systems.router")
@@ -332,6 +287,7 @@ class TestFileSystems(unittest.TestCase):
             struct.pack_into("<H", sec, 64 + 0x1A, cid + 1)
             struct.pack_into("<I", sec, 64 + 0x1C, 128)
             sdet_buf[lba * 512:(lba + 1) * 512] = sec
+
         sdet_disk = DummyDisk(bytes(sdet_buf), total_size=len(sdet_buf))
         sdet_disk.sector = lambda lba, size=512: bytes(sdet_buf[lba * size:(lba + 1) * size])
         sdet_disk.cluster = lambda c, dlba, spc=4, bps=512: bytes(sdet_buf[(dlba + (c - 2) * spc) * bps:(dlba + (c - 1) * spc) * bps])
@@ -343,6 +299,43 @@ class TestFileSystems(unittest.TestCase):
         names = {it["name"] for it in sdet_items}
         self.assertIn("ALPHA.TXT", names)
         self.assertIn("BETA.TXT", names)
+
+    def test_fs_anomalies(self):
+        anomaly = importlib.import_module("src.anomaly")
+
+        ntfs_disk = DummyDisk(b"\x00" * 65536, total_size=65536)
+        ntfs_info = {"fs": "NTFS", "csize": 4096}
+        ntfs_items = [
+            {"id": 30, "name": "a.txt", "path": "/a.txt", "parent_id": 5, "size": 4096, "is_dir": False, "resident": False, "runs": [(1, 2)]},
+            {"id": 31, "name": "b.txt", "path": "/b.txt", "parent_id": 5, "size": 8192, "is_dir": False, "resident": False, "runs": [(1, 2)]},
+            {"id": 32, "name": "orphan.txt", "path": "/orphan.txt", "parent_id": 30, "size": 100, "is_dir": False, "resident": True, "runs": []},
+            {"id": 33, "name": "loopA", "path": "/loopA", "parent_id": 34, "size": 0, "is_dir": True, "resident": False, "runs": []},
+            {"id": 34, "name": "loopB", "path": "/loopB", "parent_id": 33, "size": 0, "is_dir": True, "resident": False, "runs": []},
+            {"id": 35, "name": "oob.bin", "path": "/oob.bin", "parent_id": 5, "size": 4096, "is_dir": False, "resident": False, "runs": [(2, 99)]},
+        ]
+        ntfs_issues = anomaly.detect(ntfs_disk, ntfs_info, ntfs_items)
+        ntfs_types = {iss["type"] for iss in ntfs_issues}
+        self.assertIn("cross_link", ntfs_types)
+        self.assertIn("size_mismatch", ntfs_types)
+        self.assertIn("orphan_parent", ntfs_types)
+        self.assertIn("dir_loop", ntfs_types)
+        self.assertIn("bad_cluster", ntfs_types)
+
+        fat_raw = bytearray(65536)
+        struct.pack_into("<H", fat_raw, 512 + 2 * 2, 3)
+        struct.pack_into("<H", fat_raw, 512 + 3 * 2, 2)
+        struct.pack_into("<H", fat_raw, 512 + 4 * 2, 0xFFF7)
+        fat_disk = DummyDisk(bytes(fat_raw), total_size=len(fat_raw))
+        fat_info = {"fs": "FAT16", "bps": 512, "spc": 2, "res": 1, "data_lba": 16, "csize": 1024}
+        fat_items = [
+            {"name": "LOOPDIR", "path": "/LOOPDIR", "cluster": 2, "size": 0, "deleted": False, "is_dir": True},
+            {"name": "BAD.TXT", "path": "/BAD.TXT", "cluster": 4, "size": 4096, "deleted": False, "is_dir": False},
+        ]
+        fat_issues = anomaly.detect(fat_disk, fat_info, fat_items)
+        fat_types = {iss["type"] for iss in fat_issues}
+        self.assertIn("dir_loop", fat_types)
+        self.assertIn("bad_cluster", fat_types)
+        self.assertIn("size_mismatch", fat_types)
 
 
 if __name__ == "__main__":

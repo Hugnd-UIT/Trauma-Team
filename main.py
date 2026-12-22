@@ -68,6 +68,7 @@ def display(chain):
         else:
             ranges.append([start, prev])
             start = prev = c
+
     ranges.append([start, prev])
     return json.dumps(ranges)
 
@@ -89,6 +90,7 @@ def decode(resp, chain):
             thought = first.get("thought", "")
         else:
             raw = "{}"
+
         if isinstance(raw, str):
             try:
                 args = json.loads(raw)
@@ -96,6 +98,7 @@ def decode(resp, chain):
                 args = {}
         elif isinstance(raw, dict):
             args = raw
+
         return thought, tool, args, json.dumps({"thought": thought, "tool": tool, "args": args})
 
     if isinstance(resp, str):
@@ -139,6 +142,7 @@ def decode(resp, chain):
                                 tool = key
                                 args = data[key]
                                 break
+
                     if not tool and "chain" in data:
                         tool = "file_valid"
                         args = data
@@ -202,6 +206,7 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
             state.token(token_in, token_out)
             if resp and not (isinstance(resp, str) and resp.startswith("[!]")):
                 break
+
             if attempt < 4:
                 wait = 4 * (2 ** attempt)
                 log.info(f"LLM issue: {resp or 'Empty response'}. Retrying in {wait}s attempt {attempt + 1}/5...")
@@ -244,6 +249,7 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
                     cid = int(cid)
                 except Exception:
                     cid = None
+
             if isinstance(cid, int) and cid in locked and cid != start:
                 obs = f"Cluster {cid} is locked by {locked[cid]}. Skip it."
             else:
@@ -285,6 +291,7 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
                     bad_c = cand[len(chain)]
                     if bad_c not in locked:
                         rejected.setdefault(chain[-1], set()).add(bad_c)
+
                 label = f"{display(chain)} total={len(chain)}/{needed}" if len(chain) > 40 else str(chain)
                 log.info(f"Observation: Cluster rejected or invalid. Current chain remains: {label}")
                 if obs.startswith("Error:"):
@@ -312,6 +319,7 @@ def recover(disk, item, info, bot, log, locked=None, seed_chain=None):
                     label = f"{display(chain)} total={len(chain)}/{needed}" if len(chain) > 40 else str(chain)
                     log.info(f"Observation: Chain {label} verified 100% for export.")
                     return payload, chain
+
                 arg_lbl = f"{display(cand)} total={len(cand)}/{needed}" if len(cand) > 40 else str(cand)
                 cur_lbl = f"{display(chain)} total={len(chain)}/{needed}" if len(chain) > 40 else str(chain)
                 blocked = True
@@ -392,16 +400,20 @@ def run(img):
         sys.stdout.flush()
     except Exception:
         pass
+
     env()
 
     stem = os.path.splitext(os.path.basename(img))[0] or "default"
     out_root = os.path.join("outputs", stem)
     rec_dir = os.path.join(out_root, "recovered")
     part_dir = os.path.join(out_root, "partial")
+
     for d in (rec_dir, part_dir):
         if os.path.exists(d):
             shutil.rmtree(d)
+
     os.makedirs(rec_dir, exist_ok=True)
+
     for stale in ("chain.json", "recovery.log", "proof.json"):
         path = os.path.join(out_root, stale)
         if os.path.exists(path):
@@ -441,6 +453,7 @@ def run(img):
                 log.info(f"=== Processing {label} [{fs}] at LBA {part['start_lba']} ===")
             else:
                 log.info(f"File system: {fs}")
+
             if info.get("recovered"):
                 log.info(f"[+] Volume metadata recovered via {info['recovered']}")
 
@@ -464,11 +477,14 @@ def run(img):
             # Run joint FAT solver
             claimed = {}
             joint_res = {}
+
             if fs.startswith("FAT"):
                 active_locked = {}
+
                 if fs == "FAT32" and info.get("root", 0) >= 2:
                     for c in fat_info.chain(disk, info, info["root"]):
                         active_locked.setdefault(c, "/")
+
                 for it in items:
                     sc = it.get("cluster", 0)
                     owner = it.get("path") or it["name"]
@@ -477,15 +493,19 @@ def run(img):
                     if not it.get("deleted"):
                         for c in fat_info.chain(disk, info, sc):
                             active_locked.setdefault(c, owner)
+
                 claimed.update(active_locked)
+
                 for it in targets:
                     sc = it.get("cluster", 0)
                     owner = it.get("path") or it["name"]
                     if sc >= 2:
                         claimed.setdefault(sc, owner)
+
                 csize = info.get("csize", 4096)
                 targets.sort(key=lambda it: (0 if it.get("size", 0) <= csize else 1, it.get("size", 0), it.get("cluster", 0)))
                 multi = [it for it in targets if it.get("size", 0) > csize]
+
                 if multi:
                     t0 = time.monotonic()
                     joint_res = solver.joint(disk, info, multi, active_locked)
@@ -494,6 +514,7 @@ def run(img):
                         log.info(f"[+] Joint solver resolved {solved_cnt}/{len(multi)} files - {time.monotonic() - t0:.2f}s")
 
             bot = LLM()
+
             preport = {
                 "index": part["index"],
                 "label": label,
@@ -513,6 +534,7 @@ def run(img):
                 owner = item.get("path") or name
                 size = item.get("size", 0)
                 lang = item.get("lang") or "raw"
+
                 chain = []
                 payload = b""
                 salvaged = None
@@ -525,40 +547,57 @@ def run(img):
                     chain = [item.get("cluster", 0)]
                     method = "carve"
                     log.info(f"Method: Binary raw carve - {lang}")
+
                 elif item.get("resident") and item.get("resident_data") is not None:
                     payload = item["resident_data"][:size]
                     chain = ["Resident"]
                     method = "ntfs-resident"
                     log.info("Method: NTFS single cluster")
+
                 elif fs == "NTFS" and item.get("runs"):
                     payload = extract(disk, item["runs"], info["spc"], info["bps"])[:size]
                     chain = [c for rlen, lcn in item["runs"] for c in range(lcn, lcn + rlen)]
                     method = "ntfs-runs"
                     log.info("Method: NTFS multi clusters")
+
                 elif fs.startswith("FAT") and size <= info["csize"]:
                     cid = item.get("cluster", 0)
-                    payload = disk.cluster(cid, info["data_lba"], info["spc"], info["bps"])[:size]
-                    chain = [cid]
-                    method = "fat-single"
-                    log.info("Method: FAT single cluster")
+                    if cid in claimed and claimed[cid] != owner:
+                        log.info(f"[!] Cross-linked cluster {cid} owned by {claimed[cid]} - skipping")
+                    else:
+                        payload = disk.cluster(cid, info["data_lba"], info["spc"], info["bps"])[:size]
+                        chain = [cid]
+                        method = "fat-single"
+                        log.info("Method: FAT single cluster")
+
                 elif fs.startswith("FAT") and size > info["csize"]:
                     j_payload, j_chain, j_status = joint_res.get(owner, (b"", [], "miss"))
+                    sc = item.get("cluster", 0)
+
                     if j_status in ("ok", "joint") and j_payload:
                         payload, chain = j_payload, j_chain
                         method = "joint" if j_status == "joint" else "solver"
                         tag = "FAT joint conflict-aware solver" if j_status == "joint" else "FAT ML-guided solver"
                         log.info(f"Method: {tag} - {solver.runs(chain)} runs")
+
+                    elif sc in claimed and claimed[sc] != owner:
+                        locked = {c: o for c, o in claimed.items() if o != owner}
+                        log.info(f"[!] Cross-linked start cluster {sc} owned by {claimed[sc]} - skipping to salvage")
+                        salvaged = solver.salvage(disk, info, item, locked=locked)
+
                     else:
-                        locked = {c: o for c, o in claimed.items() if o != owner and c != item.get("cluster", 0)}
+                        locked = {c: o for c, o in claimed.items() if o != owner}
                         seed = j_chain if j_chain and len(j_chain) > 1 else None
                         method = "llm"
                         log.info("Method: FAT multi clusters")
                         payload, chain = recover(disk, item, info, bot, log, locked=locked, seed_chain=seed)
                         if not chain or not payload:
                             salvaged = solver.salvage(disk, info, item, locked=locked)
+
                     if chain:
                         log.info(f"Final chain: {display(chain)}")
 
+                # Save partial salvage
                 if (not chain or not payload) and salvaged:
                     res = exporter.save(salvaged["payload"], name, size=size, out_dir=part_dir, chain=salvaged["slots"])
                     res.update({
@@ -572,11 +611,14 @@ def run(img):
                         "total_bytes": salvaged["total_bytes"],
                         "recovery_rate": salvaged["recovery_rate"],
                     })
+
                     for c in salvaged["head_chain"] + salvaged["tail_chain"]:
                         claimed[c] = owner
+
                     state.update(name, "partial", chain=salvaged["slots"])
                     partials.append(res)
                     proofs.append(proof.entry(disk, info, item, res, "salvage", status="partial", slots=salvaged["slots"], out_root=out_root))
+
                     pct = salvaged["recovery_rate"] * 100.0
                     log.info(f"[~] PARTIAL SALVAGE: {salvaged['recovered_bytes']}/{size} bytes - {pct:.1f}% - gaps={salvaged['gap_slots']}")
                     log.info(f"Saved -> {res['path']}")
@@ -589,6 +631,7 @@ def run(img):
                     report(img, reports, results, out_root=out_root, partials=partials)
                     continue
 
+                # Validate and export file
                 ok, err, meta = validator.verify(payload, lang)
                 if not ok:
                     log.info(f"[!] FAILED: AST verification failed: {err}")
@@ -600,18 +643,22 @@ def run(img):
                     log.info(f"[+] Done. Verified: PASSED 100% - {lang} - {meta['oracle']} confidence={meta['confidence']:.2f}")
                 else:
                     log.info(f"[~] Done. Unverified raw binary - {lang} - {meta['oracle']} confidence=0.00")
+
                 res = exporter.save(payload, name, size=size, out_dir=rec_dir, chain=chain)
                 res["partition"] = label
                 res["fs"] = fs
                 res["verification"] = meta
+
                 for c in chain:
                     if isinstance(c, int):
                         claimed[c] = owner
+
                 state.update(name, "done", chain=chain)
                 preport["recovered_count"] += 1
                 results.append(res)
                 proofs.append(proof.entry(disk, info, item, res, method, status="complete", chain=chain, verification=meta, out_root=out_root))
                 recovered += 1
+
                 log.info(f"Saved -> {res['path']}")
                 log.info(f"SHA-256: {res['sha256']}")
                 report(img, reports, results, out_root=out_root, partials=partials)
