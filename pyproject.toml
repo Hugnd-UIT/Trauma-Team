@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trauma-team"
+version = "1.0.0"
+description = "LLM-driven Windows disk recovery for NTFS and FAT12/16/32"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "Hugnd-UIT", email = "hungnd.attt2024@gmail.com" },
+]
+dependencies = [
+    "openai>=1.0.0",
+    "Pillow>=10.0.0",
+    "tree-sitter>=0.23.0",
+    "tree-sitter-language-pack>=0.7.0",
+    "numpy>=1.26.0",
+    "scikit-learn>=1.4.0",
+    "xgboost>=2.0.0",
+]
+
+[project.urls]
+Repository = "https://github.com/Hugnd-UIT/Trauma-Team"
+
+[tool.setuptools]
+py-modules = ["main", "verify"]
+packages = ["agent", "src", "tools", "utils", "model"]

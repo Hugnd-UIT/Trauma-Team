@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+
 set -e
 cd "$(dirname "$0")/.."
 
@@ -14,7 +15,7 @@ import urllib.request
 
 DEST = os.path.join("benchmark", "dataset")
 TMP = os.path.join(DEST, "_tmp")
-UA = {"User-Agent": "TraumaTeam-Benchmark/1.0"}
+UA = {"User-Agent": "Trauma-Team/1.0"}
 
 SOURCES = [
     ("6-fat-undel.dd", "zip", "https://downloads.sourceforge.net/dftt/6-undel-fat.zip"),
@@ -49,7 +50,7 @@ def download(url, path):
 
 
 def unzip(src, dst):
-    # Extract largest image
+    # Extract image
     with zipfile.ZipFile(src, "r") as zf:
         cands = [i for i in zf.infolist() if not i.is_dir() and i.filename.lower().endswith((".dd", ".img", ".raw"))]
         if not cands:
@@ -66,13 +67,16 @@ def une01(src, dst):
             raise ValueError("Invalid E01 header")
         f.seek(13)
         chunk_sz, total_bytes, written = 32768, 0, 0
+        
         while True:
             pos = f.tell()
             hdr = f.read(76)
+            
             if len(hdr) < 76:
                 break
             stype = hdr[:16].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
             nxt, sec_sz = struct.unpack_from("<QQ", hdr, 16)
+            
             if stype in ("volume", "disk"):
                 body = f.read(min(1052, max(0, sec_sz - 76)))
                 if len(body) >= 20:
@@ -85,6 +89,7 @@ def une01(src, dst):
                 cnt = struct.unpack_from("<I", thdr, 0)[0]
                 base = struct.unpack_from("<Q", thdr, 8)[0]
                 offs = struct.unpack(f"<{cnt}I", f.read(cnt * 4))
+                
                 for i, raw_off in enumerate(offs):
                     comp = bool(raw_off & 0x80000000)
                     off = base + (raw_off & 0x7FFFFFFF)
@@ -92,6 +97,7 @@ def une01(src, dst):
                     f.seek(off)
                     blob = f.read(rlen)
                     data = zlib.decompress(blob) if comp else blob[:chunk_sz]
+                    
                     if total_bytes and written + len(data) > total_bytes:
                         data = data[:total_bytes - written]
                     out.write(data)

@@ -107,7 +107,7 @@ def valid(blob, kind):
 
 def fetch(url, dest):
     # Stream download archive
-    req = urllib.request.Request(url, headers={"User-Agent": "TraumaTeam-Crawler/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Trauma-Team/1.0"})
     with urllib.request.urlopen(req, timeout=180) as res, open(dest, "wb") as out:
         total = int(res.headers.get("Content-Length") or 0)
         done = 0
@@ -427,16 +427,9 @@ def run(govdocs=2, gov_start=0, limit=50, counts=None, min_sz=8192, max_sz=5 * 1
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Crawl and split real multi-format forensic dataset")
-    ap.add_argument("--govdocs", type=int, default=2, help="Number of Govdocs1 zip packs to fetch (default 2)")
-    ap.add_argument("--gov-start", type=int, default=0, help="Starting Govdocs1 pack index (default 0)")
-    ap.add_argument("--limit", type=int, default=55, help="Max files per extension (default 55)")
-    ap.add_argument("--counts", type=str, default="800,200,200", help="Exact train,valid,test file counts (default 800,200,200)")
-    ap.add_argument("--min-bytes", type=int, default=8192, help="Min file size in bytes (default 8192)")
-    ap.add_argument("--max-bytes", type=int, default=5 * 1024 * 1024, help="Max file size in bytes (default 5MB)")
-    ap.add_argument("--seed", type=int, default=42, help="Random seed for stratified split")
-    ap.add_argument("--extra", type=str, default=None, help="Optional local folder to include")
-    ap.add_argument("--resume", action="store_true", help="Keep existing split files and only fill missing classes")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--counts", type=str, default="800,200,200")
+    ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
     counts = tuple(int(x) for x in args.counts.split(",")) if args.counts else None
-    run(args.govdocs, args.gov_start, args.limit, counts, args.min_bytes, args.max_bytes, args.seed, args.extra, args.resume)
+    run(counts=counts, resume=args.resume)

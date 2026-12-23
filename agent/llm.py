@@ -4,7 +4,7 @@ from openai import OpenAI
 
 class LLM:
     def __init__(self, model=None, temp=0.2, top=1.0, tokens=1024):
-        self.model = model or os.getenv("MODEL") or os.getenv("OPENAI_MODEL", "openai/gpt-4o-mini")
+        self.model = model or os.getenv("MODEL", "")
         self.temp = temp
         self.top = top
         self.tokens = tokens
@@ -13,13 +13,11 @@ class LLM:
 
     def init(self):
         # Configure API client
-        key = os.getenv("KEY") or os.getenv("OPENAI_API_KEY")
+        key = os.getenv("KEY")
+        url = os.getenv("URL")
         if not key:
             return None
-        url = os.getenv("URL") or os.getenv("OPENAI_BASE_URL")
-        if url:
-            return OpenAI(api_key=key, base_url=url)
-        return OpenAI(api_key=key)
+        return OpenAI(api_key=key, base_url=url) if url else OpenAI(api_key=key)
 
     def parse(self, res):
         # Parse response payload
@@ -54,7 +52,9 @@ class LLM:
 
     def call(self, messages, tools=None):
         if not self.client:
-            return "[!] OpenAI API key not configured.", 0, 0
+            return "[!] LLM API key not configured.", 0, 0
+        if not self.model:
+            return "[!] LLM model not configured.", 0, 0
 
         # Build request payload
         kwargs = {
@@ -74,8 +74,9 @@ class LLM:
             return self.parse(res)
         except Exception as e:
             err = str(e).lower()
+
             # Fallback without tools
-            if use_tools and any(k in err for k in ("tool", "schema", "function", "400", "invalid", "unsupported", "not support", "items")):
+            if use_tools and any(k in err for k in ("tool", "schema", "invalid", "unsupported")):
                 self.tool_mode = False
                 kwargs.pop("tools", None)
                 try:
@@ -85,9 +86,3 @@ class LLM:
                     return f"[!] LLM error: {e2}", 0, 0
 
             return f"[!] LLM error: {e}", 0, 0
-
-    def ask(self, system, user):
-        return self.call([
-            {"role": "system", "content": system},
-            {"role": "user", "content": user}
-        ])

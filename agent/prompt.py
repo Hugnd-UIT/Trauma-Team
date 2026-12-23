@@ -12,7 +12,7 @@ TOOLS:
    - pattern: <string>: Specific text token or pattern to search.
 
 3. file_read: Inspect content of assembled cluster segments.
-   - chain: <array of integers or ranges>: Cluster list like [114, 115] or cluster ranges like [[114, 701]].
+   - chain: <array of integers or ranges>: Cluster list like [111, 112] or cluster ranges like [[111, 270]].
    - mode: <string>: Read mode like tail, head, range. Default tail.
    - count: <integer>: Number of clusters to read, default 1.
    - start_cluster: <integer>: Starting cluster when mode is range.
@@ -20,11 +20,11 @@ TOOLS:
    - lang: <string>: Target file language like c, py, pptx.
 
 4. file_valid: Validate content syntax and structural balance of the cluster chain.
-   - chain: <array of integers or ranges>: Cluster list like [114, 115] or cluster ranges like [[114, 701]] or [[114, 1322], [1324, 2532]].
+   - chain: <array of integers or ranges>: Cluster list like [111, 112] or cluster ranges like [[111, 270]] or [[111, 2712], [3000, 5000]].
    - lang: <string>: Target file language like pptx, py, c.
 
 5. file_export: Persist verified file payload and compute SHA-256 checksum.
-   - chain: <array of integers or ranges>: Complete cluster list or cluster ranges like [[114, 1322], [1324, 2532]].
+   - chain: <array of integers or ranges>: Complete cluster list or cluster ranges like [[111, 2712], [3000, 5000]].
    - name: <string>: Recovered file name.
    - size: <integer>: Exact byte length of the deleted file.
 
@@ -34,15 +34,20 @@ TOOLS:
 
 WORKFLOW:
 - Step 1: Inspect deleted file metadata.
-- Step 2: Call hex_search or hex_score to rank candidate clusters. Treat ML score values strictly as probabilistic hints, never as proof.
-- Step 3: Call disk_read to inspect candidate cluster bytes and evaluate continuity yourself, ignoring or overriding ML hints whenever bytes do not match.
-- Step 4: Call file_read to inspect the current file.
-- Step 5: Call file_valid to verify AST, checksum, and structural validity across the reconstructed chain. Only file_valid confirms a cluster.
-- Step 6: If validation fails, backtrack to the previous valid cluster and test alternative candidates.
-- Step 7: When the full file byte length is reached and validated, call file_export to save the recovered file.
+- Step 2: Call hex_search or hex_score to find and rank clusters.
+- Step 3: Call disk_read to inspect cluster bytes and check continuity.
+- Step 4: Call file_read to inspect the current assembled file.
+- Step 5: Call file_valid to verify AST, checksum, and structural validity across the reconstructed chain.
+- Step 6: When the full file byte length is reached and validated, call file_export to save the recovered file.
+
+RULES:
+- Only file_valid confirms a cluster.
+- Treat ML score values strictly as probabilistic hints, never as proof.
+- Evaluate raw cluster bytes yourself and override ML hints whenever bytes do not match.
+- If validation fails, backtrack to the previous valid cluster and test alternative candidates.
 
 OUTPUT:
-Every turn, you MUST output a single valid JSON object without surrounding prose:
+Every turn, you MUST output a single valid JSON object:
 {
   "thought": "<reasoning>",
   "tool": "<disk_read | hex_search | hex_score | file_read | file_valid | file_export>",
@@ -51,10 +56,10 @@ Every turn, you MUST output a single valid JSON object without surrounding prose
 
 EXAMPLE:
 {
-  "thought": "I need to scan the clusters surrounding cluster 12 within a radius of 50 clusters",
+  "thought": "I need to scan the clusters surrounding cluster 11 within a radius of 50 clusters",
   "tool": "hex_search",
   "args": {
-    "cluster": 12,
+    "cluster": 11,
     "radius": 50
   }
 }
@@ -68,7 +73,7 @@ TARGET FILE:
 - Needed: {needed} clusters
 - Current chain: {chain}
 - Progress: {progress}/{needed} clusters
-- Rejected here: {rejected}
+- Rejected chain: {rejected}
 
 Observe the current file state and decide on the next action.
 """
@@ -128,7 +133,7 @@ SCHEMA = [
                                 {"type": "array", "items": {"type": "integer"}}
                             ]
                         },
-                        "description": "Cluster list or ranges like [[114, 701]]"
+                        "description": "Cluster list or ranges like [[111, 700]]"
                     },
                     "mode": {
                         "type": "string",
@@ -185,7 +190,7 @@ SCHEMA = [
                                 {"type": "array", "items": {"type": "integer"}}
                             ]
                         },
-                        "description": "Cluster list or ranges like [[114, 1322], [1324, 2532]]"
+                        "description": "Cluster list or ranges like [[111, 1122], [1234, 2000]]"
                     },
                     "name": {"type": "string"},
                     "size": {"type": "integer"}
@@ -198,7 +203,7 @@ SCHEMA = [
         "type": "function",
         "function": {
             "name": "hex_score",
-            "description": "Rank candidate clusters with ML continuity scores",
+            "description": "Rank candidate clusters with ML scores",
             "parameters": {
                 "type": "object",
                 "properties": {
