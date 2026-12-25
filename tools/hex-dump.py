@@ -3,10 +3,12 @@ import sys
 import struct
 
 
-def dump(vhd="tests/tests.vhd", img="test.img"):
+def dump(vhd, img=None):
     if not os.path.exists(vhd):
         print(f"[!] VHD not found: {vhd}")
         return False
+
+    img = img or os.path.splitext(vhd)[0] + ".img"
 
     # Inspect VHD partition
     print(f"[*] Dumping VHD: {vhd} -> {img} ...")
@@ -39,6 +41,9 @@ def dump(vhd="tests/tests.vhd", img="test.img"):
 
 
 if __name__ == "__main__":
-    src = sys.argv[1] if len(sys.argv) > 1 else "tests/tests.vhd"
-    dst = sys.argv[2] if len(sys.argv) > 2 else "test.img"
+    if len(sys.argv) < 2:
+        print("Usage: python tools/hex-dump.py <vhd_path> [output_img]")
+        sys.exit(1)
+    src = sys.argv[1]
+    dst = sys.argv[2] if len(sys.argv) > 2 else None
     dump(src, dst)

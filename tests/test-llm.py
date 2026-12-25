@@ -18,7 +18,6 @@ class TestLLM(unittest.TestCase):
     def test_agent_and_llm(self):
         self.assertTrue(len(prompt.SYSTEM) > 0)
         self.assertTrue(len(prompt.USER) > 0)
-        self.assertTrue(len(prompt.COMPACT) > 0)
         self.assertIsInstance(prompt.SCHEMA, list)
         self.assertEqual(len(prompt.SCHEMA), 6)
 

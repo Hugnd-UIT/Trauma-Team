@@ -51,7 +51,7 @@ def mute(record):
 
 def setup(log_file=None):
     # Silence HTTP libraries
-    for lib in ("httpx", "httpx2", "httpcore", "httpcore2", "openai", "urllib3"):
+    for lib in ("httpx", "httpcore", "openai", "urllib3"):
         logging.getLogger(lib).setLevel(logging.WARNING)
 
     root = logging.getLogger()

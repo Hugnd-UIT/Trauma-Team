@@ -61,9 +61,3 @@ def render(node, prefix="", last=True):
             lines.append("│")
 
     return lines
-
-
-def show(items):
-    out = "\n".join(render(tree(items)))
-    print(out)
-    return out

@@ -17,7 +17,7 @@ def hexview(raw, limit=512):
     return "\n".join(lines)
 
 
-def execute(disk, info, args, target_size=None, fallback=None, lang="code"):
+def execute(disk, info, args, target_size=None, fallback=None, lang="raw"):
     # Parse target chain
     chain = validator.parse(args, fallback=fallback)
     if not chain:

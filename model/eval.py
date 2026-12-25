@@ -7,9 +7,12 @@ import numpy as np
 from sklearn.metrics import roc_auc_score, average_precision_score, confusion_matrix, precision_recall_fscore_support
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-MODEL_PATH = os.path.join(ROOT, "xgboost-dual.pkl")
+SINGLE_DIR = os.path.join(ROOT, "single")
+DUAL_DIR = os.path.join(ROOT, "dual")
+MODEL_PATH = os.path.join(DUAL_DIR, "xgboost.pkl")
 DATA_ROOT = os.path.join(os.path.dirname(ROOT), "data")
 
+FAMILIES = ("logreg", "mlp", "rf", "histgbm", "xgboost")
 BINARY = {"zip", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "pdf", "ole", "doc", "xls", "ppt", "raw"}
 COMPRESSED = {"zip", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "pdf"}
 MAGICS = (b"PK\x03\x04", b"\x89PNG\r\n\x1a\n", b"\xFF\xD8\xFF", b"%PDF-", b"\xD0\xCF\x11\xE0")
@@ -37,9 +40,11 @@ def _stats(raw):
     cnt = np.bincount(arr, minlength=256).astype(np.float64)
     p = cnt / n
     nz = p[p > 0]
+
     ent = float(-(nz * np.log2(nz)).sum())
     pr = float((cnt[32:127].sum() + cnt[9] + cnt[10] + cnt[13]) / n)
     nr = float(cnt[0] / n)
+
     return p, ent, pr, nr
 
 
@@ -48,6 +53,7 @@ def _dist(pa, pb):
     m = 0.5 * (pa + pb)
     mask_a = pa > 0
     mask_b = pb > 0
+
     kl_a = float((pa[mask_a] * np.log2(pa[mask_a] / m[mask_a])).sum()) if mask_a.any() else 0.0
     kl_b = float((pb[mask_b] * np.log2(pb[mask_b] / m[mask_b])).sum()) if mask_b.any() else 0.0
     jsd = min(1.0, max(0.0, 0.5 * (kl_a + kl_b)))
@@ -55,8 +61,10 @@ def _dist(pa, pb):
     na = float(np.linalg.norm(pa))
     nb = float(np.linalg.norm(pb))
     cos = float(np.dot(pa, pb) / (na * nb)) if (na > 0 and nb > 0) else 0.0
+
     chi = float(0.5 * (((pa - pb) ** 2) / (pa + pb + 1e-12)).sum())
     l1 = float(0.5 * np.abs(pa - pb).sum())
+
     return jsd, cos, chi, l1
 
 
@@ -64,10 +72,12 @@ def _ncd(a, b):
     # Compression distance
     if not a or not b:
         return 1.0
+
     ca = len(zlib.compress(a, 1))
     cb = len(zlib.compress(b, 1))
     cab = len(zlib.compress(a + b, 1))
     hi = max(ca, cb)
+
     return min(1.5, max(0.0, (cab - min(ca, cb)) / hi)) if hi > 0 else 1.0
 
 
@@ -75,8 +85,10 @@ def _ngram(a, b, order=2):
     # N-gram cosine
     if len(a) < order or len(b) < order:
         return 0.0
+
     aa = np.frombuffer(a, dtype=np.uint8).astype(np.uint32)
     bb = np.frombuffer(b, dtype=np.uint8).astype(np.uint32)
+
     if order == 2:
         bins = 512
         ha = np.bincount(((aa[:-1] * 257 + aa[1:]) & 511), minlength=bins).astype(np.float64)
@@ -88,6 +100,7 @@ def _ngram(a, b, order=2):
 
     na = float(np.linalg.norm(ha))
     nb = float(np.linalg.norm(hb))
+
     return float(np.dot(ha, hb) / (na * nb)) if (na > 0 and nb > 0) else 0.0
 
 
@@ -95,12 +108,16 @@ def _delta(a, b):
     # Byte-delta JSD
     if len(a) < 2 or len(b) < 2:
         return 1.0
+
     aa = np.frombuffer(a, dtype=np.uint8)
     bb = np.frombuffer(b, dtype=np.uint8)
+
     da = ((aa[1:].astype(np.int16) - aa[:-1].astype(np.int16)) & 255).astype(np.uint8)
     db = ((bb[1:].astype(np.int16) - bb[:-1].astype(np.int16)) & 255).astype(np.uint8)
+
     pa = np.bincount(da, minlength=256).astype(np.float64) / len(da)
     pb = np.bincount(db, minlength=256).astype(np.float64) / len(db)
+
     return _dist(pa, pb)[0]
 
 
@@ -109,12 +126,15 @@ def _autocorr(raw):
     arr = np.frombuffer(raw, dtype=np.uint8).astype(np.float64)
     if len(arr) < 4:
         return 0.0, 0.0
+
     centered = arr - arr.mean()
     denom = float(np.dot(centered, centered))
     if denom <= 1e-9:
         return 1.0, 1.0
+
     c1 = float(np.dot(centered[:-1], centered[1:]) / denom)
     c2 = float(np.dot(centered[:-2], centered[2:]) / denom)
+
     return c1, c2
 
 
@@ -123,8 +143,10 @@ def _subblock(raw):
     n = len(raw)
     step = max(1, n // 4)
     ents = [_stats(raw[i:i + step])[1] for i in range(0, min(n, step * 4), step)]
+
     if not ents:
         return 0.0, 0.0, 0.0
+
     return ents[0], ents[-1], float(np.std(ents))
 
 
@@ -137,9 +159,11 @@ def _lexical(a, b):
 
     la = a[-512:].splitlines()[-6:]
     lb = b[:512].splitlines()[:6]
+
     ia = [len(ln) - len(ln.lstrip(b" \t")) for ln in la if ln.strip()]
     ib = [len(ln) - len(ln.lstrip(b" \t")) for ln in lb if ln.strip()]
     idiff = min(1.0, abs(float(np.median(ia)) - float(np.median(ib))) / 16.0) if (ia and ib) else 0.5
+
     return jacc, idiff
 
 
@@ -156,12 +180,15 @@ def features(a, b, lang=""):
     # Structural continuity
     a4, b4 = a[-4096:], b[:4096]
     s_tail512, s_head512 = a[-512:], b[:512]
+
     ncd = _ncd(a4, b4)
     seam_ncd = _ncd(s_tail512, s_head512)
+
     b_cos = _ngram(a4, b4, 2)
     sb_cos = _ngram(s_tail512, s_head512, 2)
     t_cos = _ngram(a4, b4, 3)
     st_cos = _ngram(s_tail512, s_head512, 3)
+
     d_jsd = _delta(a4, b4)
     sd_jsd = _delta(s_tail512, s_head512)
 
@@ -179,8 +206,10 @@ def features(a, b, lang=""):
     # Seam break score
     jacc, idiff = (0.0, 0.5) if is_bin > 0.5 else _lexical(a, b)
     brk = 0.0
+
     if any(b.startswith(sig) for sig in MAGICS):
         brk += 0.6
+
     if tail.endswith(b"\x00" * 16):
         brk += 0.5
 
@@ -227,6 +256,7 @@ def load(path=MODEL_PATH):
     # Load cached model
     if _CACHE["path"] == path and _CACHE["clf"] is not None:
         return _CACHE["clf"]
+
     if not path or not os.path.exists(path):
         return None
 
@@ -240,6 +270,20 @@ def load(path=MODEL_PATH):
         return None
 
 
+def load_all():
+    # Load single and dual
+    out = {}
+
+    for fam in FAMILIES:
+        for mode, folder in (("single", SINGLE_DIR), ("dual", DUAL_DIR)):
+            path = os.path.join(folder, f"{fam}.pkl")
+            if os.path.exists(path):
+                with open(path, "rb") as f:
+                    out[f"{fam}_{mode}"] = pickle.load(f)
+
+    return out
+
+
 def predict(model, X):
     # Predict continuity
     if model is None:
@@ -249,10 +293,13 @@ def predict(model, X):
         out = np.zeros(len(X), dtype=np.float32)
         bmask = X[:, 28] > 0.5
         tmask = ~bmask
+
         if tmask.any():
             out[tmask] = model["text"].predict_proba(X[tmask])[:, 1]
+
         if bmask.any():
             out[bmask] = model["bin"].predict_proba(X[bmask])[:, 1]
+
         return out
 
     return model.predict_proba(X)[:, 1]
@@ -270,6 +317,7 @@ def matrix(clusters, lang="", clf=None):
     n = len(clusters)
     if n == 0:
         return np.zeros((0, 0), dtype=np.float32)
+
     rows, idx = [], []
     for i in range(n):
         for j in range(n):
@@ -279,12 +327,15 @@ def matrix(clusters, lang="", clf=None):
 
     if not rows:
         return np.zeros((n, n), dtype=np.float32)
+
     X = np.vstack(rows)
     model = clf if clf is not None else load()
     preds = predict(model, X)
+
     mat = np.zeros((n, n), dtype=np.float32)
     for (i, j), p in zip(idx, preds):
         mat[i, j] = float(p)
+
     return mat
 
 
@@ -292,9 +343,11 @@ def rank(tail, cands, lang="", clf=None):
     # Rank candidates
     if not cands:
         return []
+
     X = np.vstack([features(tail, raw, lang) for _, raw in cands])
     model = clf if clf is not None else load()
     preds = predict(model, X)
+
     out = []
     for (cid, _), p, v in zip(cands, preds, X):
         out.append({
@@ -325,10 +378,12 @@ def pairs(split_dir, csize=4096, cap=48, neg_ratio=2, seed=42):
             fp = os.path.join(edir, fn)
             if not os.path.isfile(fp):
                 continue
+
             raw = open(fp, "rb").read()
             chunks = [raw[i:i + csize] for i in range(0, len(raw), csize) if len(raw[i:i + csize]) == csize][:cap]
             if len(chunks) < 2:
                 continue
+
             entry = {"ext": ext, "file": fn, "chunks": chunks}
             by_ext.setdefault(ext, []).append(entry)
             all_files.append(entry)
@@ -381,6 +436,7 @@ def evaluate(probs, y, threshold=0.5):
     prec, rec, f1, _ = precision_recall_fscore_support(y, pred, average="binary", zero_division=0)
     cm = confusion_matrix(y, pred)
     acc = float((pred == y).mean())
+
     return {
         "accuracy": round(acc, 4),
         "roc_auc": round(float(roc_auc_score(y, probs)), 4),
@@ -409,9 +465,11 @@ def ranking(models, by_ext, all_files, queries=400, pool_size=20, seed=42):
 
         cands = [(0, chunks[k + 1])]
         half = pool_size // 2
+
         for j in range(1, half + 1):
             if same:
                 cands.append((j, rng.choice(rng.choice(same)["chunks"])))
+
         for j in range(half + 1, pool_size + 1):
             if diff:
                 cands.append((j, rng.choice(rng.choice(diff)["chunks"])))

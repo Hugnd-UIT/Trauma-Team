@@ -78,14 +78,6 @@ TARGET FILE:
 Observe the current file state and decide on the next action.
 """
 
-COMPACT = """
-The context has become too long. Please summarize your history.
-
-History:
-{history}
-
-Provide a genuine summary, not a fabricated one."""
-
 SCHEMA = [
     {
         "type": "function",

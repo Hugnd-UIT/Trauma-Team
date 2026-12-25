@@ -10,44 +10,54 @@ if ROOT not in sys.path:
 import eval as ev
 
 
-def run(data_root=ev.DATA_ROOT, model_path=ev.MODEL_PATH, seed=42):
-    # Load model
-    clf = ev.load(model_path)
-    if clf is None:
-        print(f"[!] Model not found: {model_path}. Run model/train.py first.")
-        sys.exit(1)
-
-    # Tune threshold
-    vdir = os.path.join(data_root, "valid")
-    X_va, y_va, _, _, by_ext, all_files = ev.pairs(vdir, seed=seed + 1)
-    probs = ev.predict(clf, X_va)
-
+def tune(probs, y):
+    # Tune F1 threshold
     best_thr, best_f1 = 0.5, 0.0
-    for thr in np.linspace(0.20, 0.80, 25):
-        s = float(f1_score(y_va, (probs >= thr).astype(np.int32), zero_division=0))
+
+    for thr in np.linspace(0.05, 0.90, 35):
+        s = float(f1_score(y, (probs >= thr).astype(np.int32), zero_division=0))
         if s > best_f1:
             best_f1, best_thr = s, float(round(thr, 3))
 
-    # Evaluate baselines
+    return best_thr
+
+
+def run(data_root=ev.DATA_ROOT, seed=42):
+    # Load trained models
+    fitted = ev.load_all()
+    if not fitted:
+        print("[!] No trained models found. Run model/train.py first.")
+        sys.exit(1)
+
+    vdir = os.path.join(data_root, "valid")
+    X_va, y_va, _, _, by_ext, all_files = ev.pairs(vdir, cap=48, seed=seed + 1)
+
     models = {
         "ncd": lambda X: np.clip(1.0 - X[:, 10], 0.0, 1.0),
         "unigram": lambda X: np.array([ev.stat(v) for v in X], dtype=np.float32),
-        "xgboost": lambda X: ev.predict(clf, X)
     }
+
+    for name, obj in fitted.items():
+        models[name] = (lambda X, m=obj: ev.predict(m, X))
+
+    # Tune and evaluate
+    thrs = {name: tune(fn(X_va), y_va) for name, fn in models.items()}
     rk = ev.ranking(models, by_ext, all_files, seed=seed + 1)
 
-    out = {"samples": int(len(y_va)), "best_threshold": best_thr}
-    print("=== VALID REPORT ===")
-    print(f"Samples: {len(y_va)} | Threshold: {best_thr}")
+    out = {"samples": int(len(y_va)), "thresholds": thrs, "models": {}}
+    print(f"=== VALID REPORT | n={len(y_va)} ===")
 
     for name, fn in models.items():
-        thr = best_thr if name == "xgboost" else 0.5
-        m = {**ev.evaluate(fn(X_va), y_va, threshold=thr), "ranking": rk[name]}
-        out[name] = m
+        m = {
+            **ev.evaluate(fn(X_va), y_va, threshold=thrs[name]),
+            "threshold": thrs[name],
+            "ranking": rk[name]
+        }
+        out["models"][name] = m
         print(
-            f"  {name:10s} | Acc={m['accuracy']:.4f} AUC={m['roc_auc']:.4f} PR={m['pr_auc']:.4f} "
-            f"F1={m['f1']:.4f} P={m['precision']:.4f} R={m['recall']:.4f} | "
-            f"R@1={rk[name]['recall@1']:.4f} R@5={rk[name]['recall@5']:.4f} MRR={rk[name]['mrr']:.4f}"
+            f"  {name:15s} | Thr={thrs[name]:.3f} | Acc={m['accuracy']:.4f} AUC={m['roc_auc']:.4f} "
+            f"PR={m['pr_auc']:.4f} F1={m['f1']:.4f} | R@1={rk[name]['recall@1']:.4f} "
+            f"R@8={rk[name]['recall@8']:.4f} MRR={rk[name]['mrr']:.4f}"
         )
 
     return out
