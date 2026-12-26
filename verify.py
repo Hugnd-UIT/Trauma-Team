@@ -179,11 +179,11 @@ def main():
     for c in checks:
         if c["proven"]:
             tag = "100% disk-backed" if c["status"] == "complete" else f"partial {c['rate']:.1f}% disk-backed, 0 fabricated"
-            print(f"[PROVENANCE VERIFIED] {c['name']} - {c['size']} B - {tag} - sha256={c['sha256'][:16]}...")
+            print(f"[VERIFIED] {c['name']} - {c['size']} B - {tag} - sha256={c['sha256'][:16]}...")
         else:
             print(f"[TAMPERED]            {c['name']}: {c['reason']}")
 
-    print(f"\nSummary: {proven} / {len(checks)} PROVENANCE VERIFIED")
+    print(f"\nSummary: {proven} / {len(checks)} VERIFIED")
     sys.exit(0 if ok else 1)
 
 
